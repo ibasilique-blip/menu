@@ -53,7 +53,7 @@ type SaladProfile = {
 
 const VITAMIN_C_IDS = ['bell-pepper', 'broccoli', 'tomato', 'tomatoes-canned', 'tomato-paste', 'lime', 'apple', 'cauliflower']
 const CRISP_IDS = ['cucumber', 'tomato', 'bell-pepper', 'daikon', 'napa', 'apple', 'lime', 'dill', 'apple-vinegar']
-const PRIMARY_VEGS = ['spinach-fresh', 'spinach-frozen', 'beet', 'broccoli', 'cucumber', 'tomato', 'daikon', 'bell-pepper', 'zucchini', 'cauliflower', 'napa']
+const PRIMARY_VEGS = ['spinach-fresh', 'spinach-frozen', 'beet', 'beet-cooked', 'broccoli', 'cucumber', 'tomato', 'daikon', 'bell-pepper', 'zucchini', 'cauliflower', 'napa']
 
 const SALAD_SIGNATURE: Record<string, string> = {
   'salad-tuna-beans': 'Тунец, фасоль и шпинат',
@@ -70,6 +70,10 @@ const SALAD_SIGNATURE: Record<string, string> = {
   'salad-vitamin': 'Тёртая свёкла и яблоко',
   'salad-iron-spinach': 'Перец, томаты и лайм',
   'salad-iron-warm': 'Тёплый шпинат без брынзы',
+  'salad-beet-bryndza': 'Свёкла, брынза и яблоко',
+  'salad-beet-horseradish': 'Свёкла с хреном и яблоком',
+  'salad-apple-carrot-mustard': 'Яблоко, тёртая морковь и перец',
+  'salad-warm-truffle': 'Тёплый шпинат с трюфельным маслом',
 }
 
 const SALAD_FAMILY: Record<string, string> = {
@@ -87,6 +91,10 @@ const SALAD_FAMILY: Record<string, string> = {
   'salad-avocado-apple': 'avocado',
   'salad-coleslaw': 'slaw',
   'salad-tuna-beans': 'tuna',
+  'salad-beet-bryndza': 'beet',
+  'salad-beet-horseradish': 'beet-iron',
+  'salad-apple-carrot-mustard': 'apple-crunch',
+  'salad-warm-truffle': 'warm-spinach',
 }
 
 function idsOf(recipe: Recipe): Set<string> {

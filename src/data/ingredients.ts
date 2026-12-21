@@ -85,6 +85,19 @@ export const ingredients: Ingredient[] = [
   { id: 'red-lentils', name: 'Чечевица красная', category: 'Крупы и паста', macrosPer100g: { kcal: 358, p: 23.9, f: 2.2, c: 63.1 }, ironMgPer100g: 7.5, approxPricePerUnit: 18, shelfLifeDays: 365, standardPackGrams: 450, unit: 'г' },
   { id: 'pumpkin-seeds', name: 'Тыквенные семечки', category: 'Соусы и специи', macrosPer100g: { kcal: 559, p: 30.2, f: 49.1, c: 10.7 }, ironMgPer100g: 8.8, approxPricePerUnit: 42, shelfLifeDays: 180, standardPackGrams: 200, unit: 'г' },
   { id: 'flour', name: 'Мука', category: 'Соусы и специи', macrosPer100g: { kcal: 364, p: 10.3, f: 1.0, c: 76.3 }, ironMgPer100g: 1.2, approxPricePerUnit: 6, shelfLifeDays: 180, standardPackGrams: 1000, unit: 'г' },
+
+  { id: 'beet-cooked', name: 'Свёкла варёная', category: 'Овощи и зелень', macrosPer100g: { kcal: 49, p: 1.8, f: 0.1, c: 10.0 }, ironMgPer100g: 0.8, approxPricePerUnit: 12, shelfLifeDays: 5, standardPackGrams: 500, unit: 'г', perishable: true },
+  { id: 'horseradish', name: 'Хрен', category: 'Соусы и специи', macrosPer100g: { kcal: 59, p: 3.2, f: 0.4, c: 10.5 }, ironMgPer100g: 0.8, approxPricePerUnit: 45, shelfLifeDays: 30, standardPackGrams: 100, unit: 'г' },
+  { id: 'truffle-oil', name: 'Трюфельное масло', category: 'Соусы и специи', macrosPer100g: { kcal: 884, p: 0, f: 100, c: 0 }, ironMgPer100g: 0.4, approxPricePerUnit: 220, shelfLifeDays: 365, standardPackGrams: 250, unit: 'мл' },
+  { id: 'pesto', name: 'Песто', category: 'Соусы и специи', macrosPer100g: { kcal: 420, p: 5.0, f: 42.0, c: 6.0 }, ironMgPer100g: 1.6, approxPricePerUnit: 95, shelfLifeDays: 20, standardPackGrams: 190, unit: 'г', perishable: true },
+  { id: 'mustard-grainy', name: 'Горчица зернистая', category: 'Соусы и специи', macrosPer100g: { kcal: 140, p: 8.5, f: 9.0, c: 7.0 }, ironMgPer100g: 1.5, approxPricePerUnit: 38, shelfLifeDays: 180, standardPackGrams: 160, unit: 'г' },
+  { id: 'ptitim', name: 'Птитим', category: 'Крупы и паста', macrosPer100g: { kcal: 360, p: 12.0, f: 1.5, c: 73.0 }, ironMgPer100g: 1.4, approxPricePerUnit: 28, shelfLifeDays: 365, standardPackGrams: 400, unit: 'г' },
+  { id: 'rice-round', name: 'Рис круглый', category: 'Крупы и паста', macrosPer100g: { kcal: 344, p: 6.7, f: 0.7, c: 78.9 }, ironMgPer100g: 0.8, approxPricePerUnit: 12, shelfLifeDays: 365, standardPackGrams: 800, unit: 'г' },
+  { id: 'spaghetti', name: 'Спагетти', category: 'Крупы и паста', macrosPer100g: { kcal: 350, p: 12.0, f: 1.5, c: 71.0 }, ironMgPer100g: 1.3, approxPricePerUnit: 14, shelfLifeDays: 365, standardPackGrams: 450, unit: 'г' },
+  { id: 'fusilli', name: 'Фузилли', category: 'Крупы и паста', macrosPer100g: { kcal: 350, p: 12.0, f: 1.5, c: 71.0 }, ironMgPer100g: 1.3, approxPricePerUnit: 14, shelfLifeDays: 365, standardPackGrams: 450, unit: 'г' },
+  { id: 'fish-head-bones', name: 'Рыбья голова и кости для супа', category: 'Рыба и морепродукты', macrosPer100g: { kcal: 90, p: 14.0, f: 3.5, c: 0 }, ironMgPer100g: 0.6, approxPricePerUnit: 12, shelfLifeDays: 60, standardPackGrams: 600, unit: 'г' },
+  { id: 'turkey-bones', name: 'Индюшиные кости и мясо для супа', category: 'Мясо и птица', macrosPer100g: { kcal: 140, p: 18.0, f: 7.0, c: 0 }, ironMgPer100g: 1.6, approxPricePerUnit: 18, shelfLifeDays: 90, standardPackGrams: 700, unit: 'г' },
+  { id: 'meatballs-frozen', name: 'Фрикадельки готовые', category: 'Мясо и птица', macrosPer100g: { kcal: 190, p: 16.0, f: 12.0, c: 4.0 }, ironMgPer100g: 2.0, approxPricePerUnit: 55, shelfLifeDays: 90, standardPackGrams: 400, unit: 'г' },
 ]
 
 export const ingredientById = new Map(ingredients.map((item) => [item.id, item]))

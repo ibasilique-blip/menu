@@ -86,6 +86,8 @@ export type Swap = {
   amountRatio?: number
 }
 
+export type DeductionSnapshot = Record<string, number>
+
 export type DaySlot = {
   id: string
   cookLabel: string
@@ -95,6 +97,10 @@ export type DaySlot = {
   busy: boolean
   mainSwaps: Record<string, Swap>
   saladSwaps: Record<string, Swap>
+  mainCooked?: boolean
+  saladCooked?: boolean
+  mainDeduction?: DeductionSnapshot
+  saladDeduction?: DeductionSnapshot
 }
 
 export type WeekPlan = {

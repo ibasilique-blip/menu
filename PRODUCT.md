@@ -28,7 +28,7 @@ Used on a phone in the evening while planning or cooking, and at the store while
 
 ## Capabilities and Constraints
 
-- 34 main dishes and 14 salads, with ingredient substitutions that recalculate macros, iron, and the shopping list.
+- 41 main dishes and 18 salads, with ingredient substitutions that recalculate macros, iron, and the shopping list.
 - Cookware is only pan, pot, and multicooker. No oven.
 - Forbidden everywhere: pork, any onion, carrot that is not finely grated, lemon, cinnamon, yogurt or sour-cream sauces in multi-day dishes, greens other than spinach and dill, and liver or other offal.
 - «Акцент на железо» is on by default: the week prefers beef, mussels, turkey thigh, buckwheat, and legumes, and pairs those dishes with vitamin C salads that have no brynza or feta.
