@@ -21,7 +21,14 @@ import type {
   Swap,
   WeekPlan,
 } from './data/types'
-import { assignRecipe, dishesUsingLeftovers, generateWeek, repairIronPairing, swapDay } from './lib/generator'
+import { assignDaySalad, assignRecipe, dishesUsingLeftovers, generateWeek, repairIronPairing, swapDay } from './lib/generator'
+import {
+  adjacentSaladIds,
+  bestSaladForMain,
+  recommendSalads,
+  saladClashesWithMain,
+  type SaladRecommendation,
+} from './lib/saladPairing'
 import { budgetLabel, cookwareLabel, formatRub, proteinLabel, ratingLabel } from './lib/labels'
 import {
   calciumConflictsWithIron,
@@ -171,6 +178,10 @@ export default function App() {
                 }),
               })
             }}
+            onPickSalad={(dayId, saladId) => {
+              if (!week) return
+              patch({ week: assignDaySalad(week, dayId, saladId) })
+            }}
             onOpen={(recipe) => setOpen(recipe)}
           />
         )}
@@ -246,9 +257,18 @@ export default function App() {
           view={state.personView}
           swaps={open.dayId ? activeSwaps : {}}
           ratings={state.ratings[activeRecipe.id] ?? {}}
+          allRatings={state.ratings}
+          ironFocus={state.ironFocus}
+          week={week}
           onClose={() => {
             setOpen(null)
             setSwapTarget(null)
+          }}
+          onOpenSalad={(recipeId) => setOpen({ recipeId, dayId: open.dayId, kind: 'salad' })}
+          onPickSalad={(saladId) => {
+            if (!week || !open.dayId) return
+            patch({ week: assignDaySalad(week, open.dayId, saladId) })
+            setToast('Салат поставлен в меню')
           }}
           onView={(personView) => patch({ personView })}
           onCook={() => setCook(open)}
@@ -314,7 +334,7 @@ export default function App() {
       )}
 
       {toast && (
-        <div className="fixed left-1/2 top-20 z-50 -translate-x-1/2 rounded-full bg-[var(--green-deep)] px-4 py-2 text-sm text-white shadow-lg">
+        <div className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[var(--green-deep)] px-4 py-2 text-sm text-white shadow-lg md:bottom-8">
           {toast}
         </div>
       )}
@@ -349,6 +369,7 @@ function MenuScreen({
   onAssemble,
   onBusy,
   onSwapDay,
+  onPickSalad,
   onOpen,
 }: {
   state: PersistedState
@@ -360,6 +381,7 @@ function MenuScreen({
   onAssemble: () => void
   onBusy: (dayId: string, busy: boolean) => void
   onSwapDay: (dayId: string) => void
+  onPickSalad: (dayId: string, saladId: string) => void
   onOpen: (recipe: OpenRecipe) => void
 }) {
   const week = state.week
@@ -455,10 +477,14 @@ function MenuScreen({
           <DayCard
             key={day.id}
             day={day}
+            days={week?.days ?? []}
             view={state.personView}
             leftovers={state.leftovers}
+            ratings={state.ratings}
+            ironFocus={state.ironFocus}
             onBusy={onBusy}
             onSwapDay={onSwapDay}
+            onPickSalad={onPickSalad}
             onOpen={onOpen}
           />
         ))}
@@ -477,17 +503,25 @@ function ViewChip({ active, label, onClick }: { active: boolean; label: string; 
 
 function DayCard({
   day,
+  days,
   view,
   leftovers,
+  ratings,
+  ironFocus,
   onBusy,
   onSwapDay,
+  onPickSalad,
   onOpen,
 }: {
   day: DaySlot
+  days: DaySlot[]
   view: PersonView
   leftovers: Leftover[]
+  ratings: PersistedState['ratings']
+  ironFocus: boolean
   onBusy: (dayId: string, busy: boolean) => void
   onSwapDay: (dayId: string) => void
+  onPickSalad: (dayId: string, saladId: string) => void
   onOpen: (recipe: OpenRecipe) => void
 }) {
   const recipe = getRecipe(day.recipeId)
@@ -500,6 +534,10 @@ function DayCard({
   const leftoverHit = leftovers.some((item) =>
     [...resolveLines(recipe, day.mainSwaps), ...resolveLines(salad, day.saladSwaps)].some((line) => line.ingredientId === item.ingredientId),
   )
+  const pairing = { ironFocus, ratings, adjacentSaladIds: adjacentSaladIds(days, day.id) }
+  const recommendations = recommendSalads(recipe, saladRecipes, pairing, 3)
+  const clash = saladClashesWithMain(recipe, salad, pairing)
+  const best = bestSaladForMain(recipe, pairing)
 
   return (
     <article className="rounded-3xl border border-[var(--line)] bg-[var(--paper)] p-4 shadow-[0_10px_24px_-18px_rgba(36,28,22,0.45)]">
@@ -539,10 +577,115 @@ function DayCard({
         </div>
       </div>
       <p className="mt-1 text-xs text-[var(--ink-soft)]">Партия на два приёма: Дмитрий 60%, Девушка 40%</p>
+      <label className="mt-4 block text-sm">
+        Салат
+        <select
+          value={day.saladId}
+          onChange={(event) => onPickSalad(day.id, event.target.value)}
+          className="mt-1 min-h-11 w-full rounded-xl border border-[var(--line)] bg-white px-3"
+        >
+          {saladRecipes.map((item) => (
+            <option key={item.id} value={item.id}>{item.title}</option>
+          ))}
+        </select>
+      </label>
+      <SaladPairingList
+        title="Подобранные салаты (3 варианта)"
+        recommendations={recommendations}
+        selectedId={day.saladId}
+        ironFocus={ironFocus}
+        ironRich={isHighIronRecipe(recipe, day.mainSwaps)}
+        compact
+        onPick={(saladId) => onPickSalad(day.id, saladId)}
+      />
+      {(clash || (best && best.salad.id !== day.saladId && !recommendations.some((item) => item.salad.id === day.saladId))) && best && (
+        <button
+          type="button"
+          onClick={() => onPickSalad(day.id, best.salad.id)}
+          className="mt-2 min-h-11 w-full rounded-full bg-[var(--green)] px-4 text-sm font-semibold text-white"
+        >
+          Поставить лучший салат
+        </button>
+      )}
       <button type="button" onClick={() => onSwapDay(day.id)} className="mt-3 min-h-11 rounded-full border border-[var(--line)] px-4 text-sm">
         Заменить блюдо
       </button>
     </article>
+  )
+}
+
+function SaladPairingList({
+  title,
+  recommendations,
+  selectedId,
+  ironFocus,
+  ironRich,
+  onPick,
+  onOpenSalad,
+  applyOnTap = true,
+  compact = false,
+}: {
+  title: string
+  recommendations: SaladRecommendation[]
+  selectedId?: string
+  ironFocus: boolean
+  ironRich: boolean
+  onPick?: (saladId: string) => void
+  onOpenSalad?: (saladId: string) => void
+  applyOnTap?: boolean
+  compact?: boolean
+}) {
+  if (recommendations.length === 0) return null
+  return (
+    <div className="mt-3">
+      <p className="text-sm font-semibold">{title}</p>
+      <div className="mt-2 grid gap-2">
+        {recommendations.map((item) => {
+          const selected = item.salad.id === selectedId
+          const reason = item.reasons[0]
+          return (
+            <div
+              key={item.salad.id}
+              className={`rounded-2xl border px-3 py-2 ${selected ? 'border-[var(--green)] bg-[var(--green-soft)]' : 'border-[var(--line)] bg-[var(--paper)]'}`}
+            >
+              <button
+                type="button"
+                className="min-h-11 w-full text-left"
+                onClick={() => {
+                  if (applyOnTap && onPick) onPick(item.salad.id)
+                  else onOpenSalad?.(item.salad.id)
+                }}
+              >
+                <span className="flex items-start justify-between gap-2">
+                  <span className="block font-medium leading-snug">{item.salad.title}</span>
+                  <span className="shrink-0 text-xs font-semibold text-[var(--green-deep)]">пара {item.score}</span>
+                </span>
+                <span className="mt-1 flex flex-wrap gap-1.5 text-xs">
+                  <span className={`rounded-full px-2 py-1 ${selected ? 'bg-[var(--paper)] text-[var(--ink)]' : 'bg-[var(--stone)] text-[var(--ink-soft)]'}`}>{reason}</span>
+                  {item.reasons[1] && (
+                    <span className={`rounded-full px-2 py-1 ${selected ? 'bg-[var(--paper)] text-[var(--ink)]' : 'bg-[var(--stone)] text-[var(--ink-soft)]'}`}>{item.reasons[1]}</span>
+                  )}
+                  {!compact && (
+                    <span className={`rounded-full px-2 py-1 ${selected ? 'bg-[var(--paper)] text-[var(--ink-soft)]' : 'bg-[var(--stone)] text-[var(--ink-soft)]'}`}>{item.salad.cookTimeMin} мин</span>
+                  )}
+                  {(ironFocus || ironRich) && item.hasVitaminC && !item.reasons.some((entry) => entry.includes('Витамин С')) && (
+                    <span className={`rounded-full px-2 py-1 text-[var(--green-deep)] ${selected ? 'bg-[var(--paper)]' : 'bg-[var(--green-soft)]'}`}>+ Витамин С</span>
+                  )}
+                  {(ironFocus || ironRich) && !item.hasCalcium && ironRich && !item.reasons.some((entry) => entry.includes('кальц') || entry.includes('брынз')) && (
+                    <span className={`rounded-full px-2 py-1 text-[var(--green-deep)] ${selected ? 'bg-[var(--paper)]' : 'bg-[var(--green-soft)]'}`}>Без брынзы</span>
+                  )}
+                </span>
+              </button>
+              {!compact && applyOnTap && onOpenSalad && (
+                <button type="button" className="min-h-11 text-sm text-[var(--green)]" onClick={() => onOpenSalad(item.salad.id)}>
+                  Открыть рецепт
+                </button>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
   )
 }
 
@@ -558,11 +701,16 @@ function RecipeSheet({
   view,
   swaps,
   ratings,
+  allRatings,
+  ironFocus,
+  week,
   onClose,
   onView,
   onCook,
   onRate,
   onSwapIngredient,
+  onOpenSalad,
+  onPickSalad,
 }: {
   recipe: Recipe
   day?: DaySlot
@@ -570,11 +718,16 @@ function RecipeSheet({
   view: PersonView
   swaps: Record<string, Swap>
   ratings: Partial<Record<RatingPerson, RatingValue>>
+  allRatings: PersistedState['ratings']
+  ironFocus: boolean
+  week: WeekPlan | null
   onClose: () => void
   onView: (view: PersonView) => void
   onCook: () => void
   onRate: (person: RatingPerson, value: RatingValue) => void
   onSwapIngredient: (ingredientId: string) => void
+  onOpenSalad: (recipeId: string) => void
+  onPickSalad: (saladId: string) => void
 }) {
   const lines = resolveLines(recipe, swaps)
   const batch = recipeMacros(recipe, swaps)
@@ -595,6 +748,14 @@ function RecipeSheet({
       : false
   const ironRich = isHighIronRecipe(recipe, swaps)
   const tips = lines.filter((line) => line.stepNote || line.customNote)
+  const pairing = {
+    ironFocus,
+    ratings: allRatings,
+    adjacentSaladIds: day && week ? adjacentSaladIds(week.days, day.id) : [],
+  }
+  const saladPairs = recipe.type === 'main' ? recommendSalads(recipe, saladRecipes, pairing, 3) : []
+  const pairClash = Boolean(day && pairedSalad && saladClashesWithMain(recipe, pairedSalad, pairing))
+  const bestPair = recipe.type === 'main' ? bestSaladForMain(recipe, pairing) : undefined
 
   return (
     <div className="fixed inset-0 z-40 overflow-y-auto bg-[var(--stone)]">
@@ -626,6 +787,30 @@ function RecipeSheet({
             ? 'Для основного блюда 30% и 20% — порция одного приёма. Вся партия закрывает ужин и обед.'
             : 'Салат рассчитан на двоих.'}
         </p>
+
+        {recipe.type === 'main' && (
+          <>
+            <SaladPairingList
+              title="Идеальная пара — салаты"
+              recommendations={saladPairs}
+              selectedId={day?.saladId}
+              ironFocus={ironFocus}
+              ironRich={ironRich}
+              applyOnTap={Boolean(day)}
+              onPick={day ? onPickSalad : undefined}
+              onOpenSalad={onOpenSalad}
+            />
+            {day && pairClash && bestPair && (
+              <button
+                type="button"
+                onClick={() => onPickSalad(bestPair.salad.id)}
+                className="mt-2 min-h-11 w-full rounded-full bg-[var(--green)] px-4 text-sm font-semibold text-white"
+              >
+                Поставить лучший салат
+              </button>
+            )}
+          </>
+        )}
 
         <h3 className="mt-6 font-semibold">Ингредиенты</h3>
         <ul className="mt-2 grid gap-2">
