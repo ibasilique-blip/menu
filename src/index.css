@@ -1,0 +1,67 @@
+@import "tailwindcss";
+@import "@fontsource/manrope/400.css";
+@import "@fontsource/manrope/500.css";
+@import "@fontsource/manrope/600.css";
+@import "@fontsource/manrope/700.css";
+@import "@fontsource/source-serif-4/600.css";
+
+:root {
+  --stone: #f3eee6;
+  --paper: #fbf8f3;
+  --ink: #241c16;
+  --ink-soft: #5c5148;
+  --line: #e2d8cb;
+  --green: #1e4a38;
+  --green-deep: #16382a;
+  --terracotta: #b85a3c;
+  --terracotta-soft: #f3e1d8;
+  --green-soft: #e4efe8;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root {
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--stone);
+  color: var(--ink);
+  font-family: Manrope, "Segoe UI", sans-serif;
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+::selection {
+  background: #d7e6dc;
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+button, input, select, textarea {
+  font: inherit;
+}
+
+.serif {
+  font-family: "Source Serif 4", Georgia, serif;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.app-shell {
+  min-height: 100dvh;
+  padding-bottom: calc(84px + env(safe-area-inset-bottom));
+}
+
+@media (min-width: 768px) {
+  .app-shell {
+    padding-bottom: 32px;
+    padding-left: 220px;
+  }
+}

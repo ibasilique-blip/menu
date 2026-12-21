@@ -1,0 +1,392 @@
+import { mainRecipes } from '../data/recipes'
+import { getRecipe, saladRecipes } from '../data/salads'
+import type { DaySlot, Leftover, Ratings, Recipe, WeekPlan } from '../data/types'
+import { DAY_META } from '../data/types'
+import { isHighIronMain, isIronFriendlySalad, isLowerIronMain, linesHaveCalcium, recipeCost, recipeIron, recipeMacros } from './nutrition'
+import { buildShoppingList, shoppingTotal } from './shopping'
+
+export type GenerateOptions = {
+  leftovers: Leftover[]
+  ratings: Ratings
+  budgetLimited: boolean
+  budgetCap: number
+  busyDays: Record<string, boolean>
+  previous?: WeekPlan | null
+  seed?: number
+  ironFocus?: boolean
+}
+
+function hidden(recipeId: string, ratings: Ratings): boolean {
+  const rating = ratings[recipeId]
+  return rating?.dmitriy === 'hide' || rating?.girlfriend === 'hide'
+}
+
+function ratingScore(recipeId: string, ratings: Ratings): number {
+  const rating = ratings[recipeId]
+  let score = 0
+  if (rating?.dmitriy === 'love') score += 8
+  if (rating?.girlfriend === 'love') score += 8
+  if (rating?.dmitriy === 'love' && rating?.girlfriend === 'love') score += 6
+  if (rating?.dmitriy === 'ok') score += 1
+  if (rating?.girlfriend === 'ok') score += 1
+  return score
+}
+
+function leftoverScore(recipe: Recipe, leftovers: Leftover[], dayIndex: number): number {
+  const ids = new Set(recipe.ingredients.map((line) => line.ingredientId))
+  let score = 0
+  for (const leftover of leftovers) {
+    if (!ids.has(leftover.ingredientId)) continue
+    const urgency = leftover.urgent ? 14 : 6
+    const early = dayIndex <= 2 ? 1.6 : 0.45
+    score += urgency * early
+  }
+  return score
+}
+
+function overlapScore(recipe: Recipe, usedPerishable: Set<string>): number {
+  let score = 0
+  for (const line of recipe.ingredients) {
+    if (usedPerishable.has(line.ingredientId)) score += 3
+  }
+  return score
+}
+
+function mulberry32(seed: number) {
+  let t = seed >>> 0
+  return () => {
+    t += 0x6d2b79f5
+    let r = Math.imul(t ^ (t >>> 15), 1 | t)
+    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r)
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function saladPool(main: Recipe, ratings: Ratings, ironFocus: boolean): Recipe[] {
+  const open = saladRecipes.filter((salad) => !hidden(salad.id, ratings))
+  if (ironFocus && isHighIronMain(main)) {
+    const friendly = open.filter((salad) => isIronFriendlySalad(salad))
+    if (friendly.length > 0) return friendly
+  }
+  const compatible = main.compatibleSaladIds
+    .map((id) => getRecipe(id))
+    .filter((salad) => !hidden(salad.id, ratings))
+  if (ironFocus && isLowerIronMain(main)) {
+    const bryndza = open.filter((salad) => linesHaveCalcium(salad))
+    const merged = [...compatible]
+    for (const salad of bryndza) {
+      if (!merged.some((item) => item.id === salad.id)) merged.push(salad)
+    }
+    if (merged.length > 0) return merged
+  }
+  return compatible.length > 0 ? compatible : open
+}
+
+function pickSalad(main: Recipe, ratings: Ratings, leftovers: Leftover[], dayIndex: number, used: Set<string>, rand: () => number, budgetLimited = false, ironFocus = false): Recipe {
+  const pool = saladPool(main, ratings, ironFocus)
+  const ranked = pool
+    .map((salad) => ({
+      salad,
+      score:
+        leftoverScore(salad, leftovers, dayIndex) +
+        ratingScore(salad.id, ratings) +
+        (used.has(salad.id) ? -5 : 4) +
+        (budgetLimited ? -recipeCost(salad) / 40 : 0) +
+        (ironFocus && isHighIronMain(main) && isIronFriendlySalad(salad) ? 8 : 0) +
+        (ironFocus && isLowerIronMain(main) && linesHaveCalcium(salad) ? 12 : 0) +
+        (ironFocus && isHighIronMain(main) && linesHaveCalcium(salad) ? -20 : 0) +
+        rand(),
+    }))
+    .sort((a, b) => b.score - a.score)
+  return ranked[0]?.salad ?? saladRecipes[0]
+}
+
+function emptyDay(meta: (typeof DAY_META)[number], busy: boolean): DaySlot {
+  return {
+    id: meta.id,
+    cookLabel: meta.cookLabel,
+    lunchLabel: meta.lunchLabel,
+    recipeId: mainRecipes[0].id,
+    saladId: saladRecipes[0].id,
+    busy,
+    mainSwaps: {},
+    saladSwaps: {},
+  }
+}
+
+export function generateWeek(options: GenerateOptions): WeekPlan {
+  const rand = mulberry32(options.seed ?? Date.now())
+  const usedMains = new Set<string>()
+  const usedSalads = new Set<string>()
+  const usedPerishable = new Set<string>()
+  let previousProtein: string | null = null
+  const days: DaySlot[] = []
+
+  for (let index = 0; index < DAY_META.length; index += 1) {
+    const meta = DAY_META[index]
+    const busy = Boolean(options.busyDays[meta.id])
+    const candidates = mainRecipes.filter((recipe) => {
+      if (hidden(recipe.id, options.ratings)) return false
+      if (busy && recipe.cookTimeMin > 25) return false
+      if (previousProtein && recipe.proteinCategory === previousProtein && recipe.proteinCategory !== 'mixed') return false
+      return true
+    })
+    const pool = candidates.length > 0 ? candidates : mainRecipes.filter((recipe) => !hidden(recipe.id, options.ratings))
+    const ranked = pool
+      .map((recipe) => {
+        let score = leftoverScore(recipe, options.leftovers, index)
+        score += ratingScore(recipe.id, options.ratings)
+        score += overlapScore(recipe, usedPerishable)
+        if (usedMains.has(recipe.id)) score -= 40
+        if (options.budgetLimited && recipe.budgetTier === 'treat') score -= 7
+        if (options.budgetLimited && recipe.budgetTier === 'budget') score += 3
+        const protein = recipeMacros(recipe).p * 0.3
+        if (protein >= 45 && protein <= 62) score += 4
+        if (options.ironFocus && isHighIronMain(recipe)) score += 4 + Math.min(recipeIron(recipe), 40) / 16
+        score += rand() * 2
+        return { recipe, score }
+      })
+      .sort((a, b) => b.score - a.score)
+
+    const chosen = ranked[0]?.recipe ?? mainRecipes[0]
+    const salad = pickSalad(chosen, options.ratings, options.leftovers, index, usedSalads, rand, options.budgetLimited, Boolean(options.ironFocus))
+    usedMains.add(chosen.id)
+    usedSalads.add(salad.id)
+    previousProtein = chosen.proteinCategory
+    for (const line of [...chosen.ingredients, ...salad.ingredients]) {
+      usedPerishable.add(line.ingredientId)
+    }
+    days.push({
+      ...emptyDay(meta, busy),
+      recipeId: chosen.id,
+      saladId: salad.id,
+    })
+  }
+
+  let plan: WeekPlan = { generatedAt: new Date().toISOString(), days }
+  if (options.budgetLimited) {
+    plan = fitBudget(plan, options)
+  }
+  plan = repairRotation(plan, options)
+  if (options.budgetLimited) {
+    for (let pass = 0; pass < 3; pass += 1) {
+      plan = fitBudget(plan, options)
+      plan = repairRotation(plan, options)
+    }
+    plan = fitBudget(plan, options)
+    plan = repairRotation(plan, options)
+    plan = fitBudget(plan, options)
+  }
+  plan = repairIronPairing(plan, options)
+  if (options.ironFocus) plan = ensureLowerIronDays(plan, options)
+  plan = repairIronPairing(plan, options)
+  if (options.budgetLimited) plan = fitBudget(plan, options)
+  plan = repairRotation(plan, options)
+  if (options.ironFocus) plan = ensureLowerIronDays(plan, options)
+  if (options.budgetLimited) plan = fitBudget(plan, options)
+  if (options.ironFocus) plan = ensureLowerIronDays(plan, options)
+  return repairIronPairing(plan, options)
+}
+
+function ensureLowerIronDays(plan: WeekPlan, options: GenerateOptions): WeekPlan {
+  if (plan.days.filter((day) => isLowerIronMain(getRecipe(day.recipeId))).length >= 2) return plan
+  let current = plan
+  for (let index = 0; index < current.days.length && current.days.filter((day) => isLowerIronMain(getRecipe(day.recipeId))).length < 2; index += 1) {
+    const day = current.days[index]
+    if (isLowerIronMain(getRecipe(day.recipeId))) continue
+    const previousProtein = index > 0 ? getRecipe(current.days[index - 1].recipeId).proteinCategory : null
+    const nextProtein = index < current.days.length - 1 ? getRecipe(current.days[index + 1].recipeId).proteinCategory : null
+    const used = new Set(current.days.map((item) => item.recipeId))
+    const replacement = mainRecipes
+      .filter((recipe) => isLowerIronMain(recipe))
+      .filter((recipe) => !hidden(recipe.id, options.ratings))
+      .filter((recipe) => !used.has(recipe.id))
+      .filter((recipe) => !day.busy || recipe.cookTimeMin <= 25)
+      .filter((recipe) => !previousProtein || recipe.proteinCategory !== previousProtein || recipe.proteinCategory === 'mixed')
+      .filter((recipe) => !nextProtein || recipe.proteinCategory !== nextProtein || recipe.proteinCategory === 'mixed')
+      .filter((recipe) => !options.budgetLimited || recipe.budgetTier !== 'treat')
+      .sort((a, b) => recipeCost(a) - recipeCost(b))[0]
+    if (!replacement) continue
+    const salad = pickSalad(replacement, options.ratings, options.leftovers, index, new Set(current.days.map((item) => item.saladId)), () => 0, options.budgetLimited, true)
+    current = {
+      ...current,
+      days: current.days.map((item, itemIndex) =>
+        itemIndex === index ? { ...item, recipeId: replacement.id, saladId: salad.id, mainSwaps: {}, saladSwaps: {} } : item,
+      ),
+    }
+  }
+  return current
+}
+
+function repairRotation(plan: WeekPlan, options: GenerateOptions): WeekPlan {
+  let current = plan
+  for (let index = 1; index < current.days.length; index += 1) {
+    const previous = getRecipe(current.days[index - 1].recipeId)
+    const day = current.days[index]
+    const recipe = getRecipe(day.recipeId)
+    if (recipe.proteinCategory === 'mixed' || recipe.proteinCategory !== previous.proteinCategory) continue
+    const used = new Set(current.days.map((item) => item.recipeId))
+    const nextProtein = index < current.days.length - 1 ? getRecipe(current.days[index + 1].recipeId).proteinCategory : null
+    const replacement = mainRecipes
+      .filter((item) => !hidden(item.id, options.ratings))
+      .filter((item) => !used.has(item.id))
+      .filter((item) => !day.busy || item.cookTimeMin <= 25)
+      .filter((item) => item.proteinCategory !== previous.proteinCategory || item.proteinCategory === 'mixed')
+      .filter((item) => !nextProtein || item.proteinCategory !== nextProtein || item.proteinCategory === 'mixed')
+      .filter((item) => !options.budgetLimited || item.budgetTier !== 'treat')
+      .sort((a, b) => recipeCost(a) - recipeCost(b))[0]
+    if (!replacement) continue
+    const salad = pickSalad(replacement, options.ratings, options.leftovers, index, new Set(current.days.map((item) => item.saladId)), () => 0, options.budgetLimited, Boolean(options.ironFocus))
+    current = {
+      ...current,
+      days: current.days.map((item, itemIndex) =>
+        itemIndex === index ? { ...item, recipeId: replacement.id, saladId: salad.id, mainSwaps: {}, saladSwaps: {} } : item,
+      ),
+    }
+  }
+  return current
+}
+
+function fitBudget(plan: WeekPlan, options: GenerateOptions): WeekPlan {
+  let current = plan
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const total = shoppingTotal(buildShoppingList(current, options.leftovers))
+    if (total <= options.budgetCap) return current
+    const saladIndex = current.days
+      .map((day, index) => ({ index, cost: recipeCost(getRecipe(day.saladId)) }))
+      .sort((a, b) => b.cost - a.cost)[0]
+    if (saladIndex && saladIndex.cost > 140) {
+      const day = current.days[saladIndex.index]
+      const main = getRecipe(day.recipeId)
+      const cheaperSalad = main.compatibleSaladIds
+        .map((id) => getRecipe(id))
+        .filter((salad) => !hidden(salad.id, options.ratings))
+        .filter((salad) => recipeCost(salad) < saladIndex.cost - 20)
+        .filter((salad) => !options.ironFocus || !isHighIronMain(main) || isIronFriendlySalad(salad))
+        .sort((a, b) => recipeCost(a) - recipeCost(b))[0]
+      if (cheaperSalad) {
+        current = {
+          ...current,
+          days: current.days.map((item, index) =>
+            index === saladIndex.index ? { ...item, saladId: cheaperSalad.id, saladSwaps: {} } : item,
+          ),
+        }
+        continue
+      }
+    }
+    const used = new Set(current.days.map((item) => item.recipeId))
+    let best: { index: number; recipeId: string; saladId: string; total: number } | null = null
+    for (let index = 0; index < current.days.length; index += 1) {
+      const day = current.days[index]
+      const previousProtein = index > 0 ? getRecipe(current.days[index - 1].recipeId).proteinCategory : null
+      const nextProtein = index < current.days.length - 1 ? getRecipe(current.days[index + 1].recipeId).proteinCategory : null
+      const lowerIronDays = current.days.filter((item) => isLowerIronMain(getRecipe(item.recipeId))).length
+      const candidates = mainRecipes
+        .filter((recipe) => !hidden(recipe.id, options.ratings))
+        .filter((recipe) => recipe.budgetTier !== 'treat')
+        .filter((recipe) => !day.busy || recipe.cookTimeMin <= 25)
+        .filter((recipe) => recipe.id !== day.recipeId && !used.has(recipe.id))
+        .filter((recipe) => !previousProtein || recipe.proteinCategory !== previousProtein || recipe.proteinCategory === 'mixed')
+        .filter((recipe) => !nextProtein || recipe.proteinCategory !== nextProtein || recipe.proteinCategory === 'mixed')
+        .filter((recipe) => !options.ironFocus || lowerIronDays > 2 || !isLowerIronMain(getRecipe(day.recipeId)) || isLowerIronMain(recipe))
+      for (const recipe of candidates) {
+        const salad = pickSalad(recipe, options.ratings, options.leftovers, index, new Set(), () => 0, true, Boolean(options.ironFocus))
+        const days = current.days.map((item, itemIndex) =>
+          itemIndex === index ? { ...item, recipeId: recipe.id, saladId: salad.id, mainSwaps: {}, saladSwaps: {} } : item,
+        )
+        const nextTotal = shoppingTotal(buildShoppingList({ ...current, days }, options.leftovers))
+        if (nextTotal < total && (!best || nextTotal < best.total)) {
+          best = { index, recipeId: recipe.id, saladId: salad.id, total: nextTotal }
+        }
+      }
+    }
+    if (!best) return current
+    current = {
+      ...current,
+      days: current.days.map((item, index) =>
+        index === best!.index ? { ...item, recipeId: best!.recipeId, saladId: best!.saladId, mainSwaps: {}, saladSwaps: {} } : item,
+      ),
+    }
+  }
+  return current
+}
+
+export function swapDay(plan: WeekPlan, dayId: string, options: GenerateOptions): WeekPlan {
+  const index = plan.days.findIndex((day) => day.id === dayId)
+  if (index < 0) return plan
+  const day = plan.days[index]
+  const previousProtein = index > 0 ? getRecipe(plan.days[index - 1].recipeId).proteinCategory : null
+  const nextProtein = index < plan.days.length - 1 ? getRecipe(plan.days[index + 1].recipeId).proteinCategory : null
+  const used = new Set(plan.days.map((item) => item.recipeId))
+  const candidates = mainRecipes
+    .filter((recipe) => recipe.id !== day.recipeId)
+    .filter((recipe) => !hidden(recipe.id, options.ratings))
+    .filter((recipe) => !day.busy || recipe.cookTimeMin <= 25)
+    .filter((recipe) => !previousProtein || recipe.proteinCategory !== previousProtein || recipe.proteinCategory === 'mixed')
+    .filter((recipe) => !nextProtein || recipe.proteinCategory !== nextProtein || recipe.proteinCategory === 'mixed')
+  const ranked = (candidates.length > 0 ? candidates : mainRecipes.filter((recipe) => recipe.id !== day.recipeId))
+    .map((recipe) => ({
+      recipe,
+      score:
+        leftoverScore(recipe, options.leftovers, index) +
+        ratingScore(recipe.id, options.ratings) +
+        (used.has(recipe.id) ? -8 : 4) +
+        (options.budgetLimited && recipe.budgetTier === 'treat' ? -6 : 0) +
+        (options.ironFocus && isHighIronMain(recipe) ? 6 : 0),
+    }))
+    .sort((a, b) => b.score - a.score)
+  const chosen = ranked[0]?.recipe ?? mainRecipes[0]
+  const salad = pickSalad(chosen, options.ratings, options.leftovers, index, new Set(plan.days.map((item) => item.saladId)), () => 0.2, options.budgetLimited, Boolean(options.ironFocus))
+  return {
+    ...plan,
+    days: plan.days.map((item) =>
+      item.id === dayId ? { ...item, recipeId: chosen.id, saladId: salad.id, mainSwaps: {}, saladSwaps: {} } : item,
+    ),
+  }
+}
+
+export function assignRecipe(plan: WeekPlan, dayId: string, recipeId: string, ratings: Ratings, leftovers: Leftover[], ironFocus = false): WeekPlan {
+  const recipe = getRecipe(recipeId)
+  return {
+    ...plan,
+    days: plan.days.map((day, index) => {
+      if (day.id !== dayId) return day
+      if (recipe.type === 'salad') return { ...day, saladId: recipe.id, saladSwaps: {} }
+      const currentSalad = getRecipe(day.saladId)
+      const keepSalad = Boolean(day.saladId && recipe.compatibleSaladIds.includes(day.saladId) && (!ironFocus || !isHighIronMain(recipe) || isIronFriendlySalad(currentSalad)))
+      const salad = pickSalad(recipe, ratings, leftovers, index, new Set(), () => 0, false, ironFocus)
+      return { ...day, recipeId: recipe.id, saladId: keepSalad ? day.saladId : salad.id, mainSwaps: {} }
+    }),
+  }
+}
+
+export function repairIronPairing(plan: WeekPlan, options: Pick<GenerateOptions, 'ratings' | 'leftovers' | 'ironFocus' | 'budgetLimited'>): WeekPlan {
+  if (!options.ironFocus) return plan
+  return {
+    ...plan,
+    days: plan.days.map((day, index) => {
+      const main = getRecipe(day.recipeId)
+      const salad = getRecipe(day.saladId)
+      const needsFriendly = isHighIronMain(main) && !isIronFriendlySalad(salad)
+      const wantsBryndza = isLowerIronMain(main) && !linesHaveCalcium(salad)
+      if (!needsFriendly && !wantsBryndza) return day
+      const next = pickSalad(main, options.ratings, options.leftovers, index, new Set(), () => 0, Boolean(options.budgetLimited), true)
+      if (needsFriendly && !isIronFriendlySalad(next)) return day
+      if (wantsBryndza && !linesHaveCalcium(next) && isIronFriendlySalad(salad)) return day
+      return { ...day, saladId: next.id, saladSwaps: {} }
+    }),
+  }
+}
+
+export function dishesUsingLeftovers(leftovers: Leftover[]): Recipe[] {
+  if (leftovers.length === 0) return []
+  const ids = new Set(leftovers.map((item) => item.ingredientId))
+  return [...mainRecipes, ...saladRecipes]
+    .map((recipe) => ({
+      recipe,
+      hits: recipe.ingredients.filter((line) => ids.has(line.ingredientId)).length,
+    }))
+    .filter((item) => item.hits > 0)
+    .sort((a, b) => b.hits - a.hits)
+    .map((item) => item.recipe)
+}
