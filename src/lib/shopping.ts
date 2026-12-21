@@ -20,11 +20,15 @@ export function buildShoppingList(week: WeekPlan, leftovers: Leftover[]): Shoppi
   for (const day of week.days) {
     const main = getRecipe(day.recipeId)
     const salad = getRecipe(day.saladId)
-    for (const line of resolveLines(main, day.mainSwaps)) {
-      needed.set(line.ingredientId, (needed.get(line.ingredientId) ?? 0) + line.amount)
+    if (!day.mainCooked) {
+      for (const line of resolveLines(main, day.mainSwaps)) {
+        needed.set(line.ingredientId, (needed.get(line.ingredientId) ?? 0) + line.amount)
+      }
     }
-    for (const line of resolveLines(salad, day.saladSwaps)) {
-      needed.set(line.ingredientId, (needed.get(line.ingredientId) ?? 0) + line.amount)
+    if (!day.saladCooked) {
+      for (const line of resolveLines(salad, day.saladSwaps)) {
+        needed.set(line.ingredientId, (needed.get(line.ingredientId) ?? 0) + line.amount)
+      }
     }
   }
 

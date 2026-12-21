@@ -1,3 +1,4 @@
+import { buildLeftoverWeek, LEFTOVER_PANTRY, LEFTOVER_PRESET_VERSION } from '../data/leftoverWeek'
 import type { Leftover, PersonView, Ratings, WeekPlan } from '../data/types'
 
 const KEY = 'menu-na-nedelyu-v1'
@@ -11,17 +12,29 @@ export type PersistedState = {
   budgetLimited: boolean
   personView: PersonView
   ironFocus: boolean
+  presetVersion: number
 }
 
 export const defaultState: PersistedState = {
-  week: null,
-  leftovers: [],
+  week: buildLeftoverWeek(),
+  leftovers: LEFTOVER_PANTRY,
   checkedShopping: [],
   ratings: {},
   budgetCap: 5000,
   budgetLimited: true,
   personView: 'dmitriy',
   ironFocus: true,
+  presetVersion: LEFTOVER_PRESET_VERSION,
+}
+
+function applyLeftoverPreset(state: PersistedState): PersistedState {
+  return {
+    ...state,
+    week: buildLeftoverWeek(state.ratings, state.ironFocus),
+    leftovers: LEFTOVER_PANTRY,
+    checkedShopping: [],
+    presetVersion: LEFTOVER_PRESET_VERSION,
+  }
 }
 
 export function loadState(): PersistedState {
@@ -29,14 +42,17 @@ export function loadState(): PersistedState {
     const raw = localStorage.getItem(KEY)
     if (!raw) return defaultState
     const parsed = JSON.parse(raw) as Partial<PersistedState>
-    return {
+    const state: PersistedState = {
       ...defaultState,
       ...parsed,
       leftovers: parsed.leftovers ?? [],
       checkedShopping: parsed.checkedShopping ?? [],
       ratings: parsed.ratings ?? {},
       ironFocus: parsed.ironFocus ?? true,
+      presetVersion: parsed.presetVersion ?? 1,
     }
+    if (state.presetVersion < LEFTOVER_PRESET_VERSION) return applyLeftoverPreset(state)
+    return state
   } catch {
     return defaultState
   }
@@ -60,5 +76,10 @@ export function importState(raw: string): PersistedState {
     checkedShopping: parsed.checkedShopping ?? [],
     ratings: parsed.ratings ?? {},
     ironFocus: parsed.ironFocus ?? true,
+    presetVersion: parsed.presetVersion ?? LEFTOVER_PRESET_VERSION,
   }
+}
+
+export function leftoverPresetState(state: PersistedState): PersistedState {
+  return applyLeftoverPreset(state)
 }

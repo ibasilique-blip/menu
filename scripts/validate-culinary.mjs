@@ -39,11 +39,11 @@ for (const line of text.split('\n')) {
 
 const mainCount = (text.match(/type: 'main'/g) || []).length
 const saladCount = (text.match(/type: 'salad'/g) || []).length
-if (mainCount !== 34) problems.push(`Основных блюд: ${mainCount}, нужно 34`)
-if (saladCount !== 14) problems.push(`Салатов: ${saladCount}, нужно 14`)
+if (mainCount !== 41) problems.push(`Основных блюд: ${mainCount}, нужно 41`)
+if (saladCount !== 18) problems.push(`Салатов: ${saladCount}, нужно 18`)
 
 if (problems.length) {
   console.error(problems.join('\n'))
   process.exit(1)
 }
-console.log('Кулинарные правила соблюдены: 34 блюда, 14 салатов, запрещённых продуктов нет.')
+console.log('Кулинарные правила соблюдены: 41 блюдо, 18 салатов, запрещённых продуктов нет.')
