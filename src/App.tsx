@@ -3,6 +3,7 @@ import {
   BookOpen,
   ChefHat,
   Refrigerator,
+  RefreshCw,
   Search,
   Settings,
   ShoppingBasket,
@@ -53,16 +54,29 @@ import {
   dayMacros,
   formatPlainAmount,
 } from './lib/nutrition'
-import { buildShoppingList, groupShopping, shoppingPlainText, shoppingTotal, type ShoppingLine } from './lib/shopping'
+import {
+  buildShoppingList,
+  groupShopping,
+  isShoppingItemChecked,
+  remainingShoppingLines,
+  shoppingItemKey,
+  shoppingPlainText,
+  shoppingTotal,
+  toggleCheckedShopping,
+  type ShoppingLine,
+} from './lib/shopping'
 import {
   defaultState,
   exportState,
   importState,
   leftoverPresetState,
   loadState,
-  saveState,
   type PersistedState,
 } from './lib/storage'
+import type { SyncStatus } from './lib/cloudSync'
+import { useCloudSync } from './lib/useCloudSync'
+
+type SavePace = 'fast' | 'debounced'
 
 type Tab = 'menu' | 'shop' | 'fridge' | 'base'
 type OpenRecipe = { recipeId: string; dayId?: string; kind?: 'main' | 'salad' }
@@ -78,10 +92,7 @@ export default function App() {
   const [swapTarget, setSwapTarget] = useState<{ ingredientId: string } | null>(null)
   const [dishSwap, setDishSwap] = useState<{ dayId: string; offset: number } | null>(null)
   const [toast, setToast] = useState('')
-
-  useEffect(() => {
-    saveState(state)
-  }, [state])
+  const { status: syncStatus, markPace, refresh } = useCloudSync(state, setState)
 
   useEffect(() => {
     if (!toast) return
@@ -93,8 +104,14 @@ export default function App() {
   const shopping = useMemo(() => (week ? buildShoppingList(week, state.leftovers) : []), [week, state.leftovers])
   const groceryTotal = shoppingTotal(shopping)
 
-  function patch(partial: Partial<PersistedState>) {
+  function patch(partial: Partial<PersistedState>, pace: SavePace = 'fast') {
+    markPace(pace)
     setState((prev) => ({ ...prev, ...partial }))
+  }
+
+  function replaceState(next: PersistedState | ((prev: PersistedState) => PersistedState)) {
+    markPace('fast')
+    setState(next)
   }
 
   function busyMap(plan: WeekPlan | null): Record<string, boolean> {
@@ -127,18 +144,21 @@ export default function App() {
     <div className="app-shell">
       <header className="sticky top-0 z-20 border-b border-[var(--line)] bg-[color:var(--stone)]/95 px-4 py-3 backdrop-blur-sm">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <p className="serif text-[1.35rem] leading-none text-[var(--green-deep)]">Меню на неделю</p>
             <p className="mt-1 text-sm text-[var(--ink-soft)]">Ужин сегодня и обед завтра, на двоих</p>
           </div>
-          <button
-            type="button"
-            className="grid h-11 w-11 place-items-center rounded-full border border-[var(--line)] bg-[var(--paper)]"
-            aria-label="Настройки"
-            onClick={() => setSettings(true)}
-          >
-            <Settings size={20} />
-          </button>
+          <div className="flex items-center gap-2">
+            <SyncBadge status={syncStatus} onRefresh={() => void refresh()} />
+            <button
+              type="button"
+              className="grid h-11 w-11 place-items-center rounded-full border border-[var(--line)] bg-[var(--paper)]"
+              aria-label="Настройки"
+              onClick={() => setSettings(true)}
+            >
+              <Settings size={20} />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -149,7 +169,7 @@ export default function App() {
             groceryTotal={groceryTotal}
             onView={(personView) => patch({ personView })}
             onBudget={(budgetLimited) => patch({ budgetLimited })}
-            onCap={(budgetCap) => patch({ budgetCap })}
+            onCap={(budgetCap) => patch({ budgetCap }, 'debounced')}
             onIronFocus={(ironFocus) => {
               if (!week) {
                 patch({ ironFocus })
@@ -189,10 +209,10 @@ export default function App() {
             onToggleCooked={(dayId, kind) => {
               if (!week) return
               const next = toggleDayCooked(week, state.leftovers, dayId, kind)
-              patch({ week: next.week, leftovers: next.leftovers, checkedShopping: [] })
+              patch({ week: next.week, leftovers: next.leftovers })
             }}
             onLoadLeftoverWeek={() => {
-              setState((prev) => leftoverPresetState(prev))
+              replaceState((prev) => leftoverPresetState(prev))
               setToast('Меню 22–28 дек загружено, остатки учтены')
             }}
             onOpenShop={() => setTab('shop')}
@@ -208,26 +228,37 @@ export default function App() {
             buyOverrides={state.buyOverrides}
             onBuyOverride={(id, override) => {
               const next = { ...state.buyOverrides }
-              if (!override) delete next[id]
-              else next[id] = override
-              patch({ buyOverrides: next })
+              const key = shoppingItemKey(id)
+              if (!override) delete next[key]
+              else next[key] = override
+              patch({ buyOverrides: next }, override ? 'debounced' : 'fast')
             }}
             onToggle={(id) => {
-              const checked = state.checkedShopping.includes(id)
-                ? state.checkedShopping.filter((item) => item !== id)
-                : [...state.checkedShopping, id]
-              patch({ checkedShopping: checked })
+              markPace('fast')
+              setState((prev) => ({ ...prev, checkedShopping: toggleCheckedShopping(prev.checkedShopping, id) }))
             }}
             onCopy={async () => {
-              await navigator.clipboard.writeText(shoppingPlainText(shopping))
-              setToast('Список скопирован')
+              const remaining = remainingShoppingLines(shopping, state.checkedShopping)
+              if (remaining.length === 0) {
+                setToast(shopping.some((line) => line.toBuy > 0) ? 'Все продукты уже вычеркнуты' : 'Список покупок пуст')
+                return
+              }
+              try {
+                await navigator.clipboard.writeText(shoppingPlainText(shopping, {
+                  checked: state.checkedShopping,
+                  buyOverrides: state.buyOverrides,
+                }))
+                setToast('Список скопирован')
+              } catch {
+                setToast('Не получилось скопировать список')
+              }
             }}
           />
         )}
         {tab === 'fridge' && (
           <FridgeScreen
             leftovers={state.leftovers}
-            onChange={(leftovers) => patch({ leftovers })}
+            onChange={(leftovers, pace) => patch({ leftovers }, pace)}
             onRebuild={() => {
               assemble(state.leftovers)
               setTab('menu')
@@ -380,12 +411,12 @@ export default function App() {
           state={state}
           onClose={() => setSettings(false)}
           onImport={(next) => {
-            setState(next)
+            replaceState(next)
             setSettings(false)
             setToast('Данные загружены')
           }}
           onReset={() => {
-            setState(defaultState)
+            replaceState(defaultState)
             setToast('Сохранённые данные очищены')
           }}
         />
@@ -397,6 +428,24 @@ export default function App() {
         </div>
       )}
     </div>
+  )
+}
+
+function SyncBadge({ status, onRefresh }: { status: SyncStatus; onRefresh: () => void }) {
+  const label = status === 'syncing' ? 'Синхронизация…' : status === 'offline' ? 'Офлайн' : 'Синхронизировано'
+  const compact = status === 'syncing' ? 'Синхр.' : status === 'offline' ? 'Офлайн' : 'Готово'
+  return (
+    <button
+      type="button"
+      onClick={onRefresh}
+      className="flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--paper)] px-2.5 text-left text-xs text-[var(--ink-soft)]"
+      aria-label={`${label}. Обновить синхронизацию`}
+      title="Обновить синхронизацию"
+    >
+      <RefreshCw size={14} className={status === 'syncing' ? 'animate-spin' : ''} />
+      <span className="whitespace-nowrap sm:hidden">{compact}</span>
+      <span className="hidden whitespace-nowrap sm:inline">{label}</span>
+    </button>
   )
 }
 
@@ -1214,17 +1263,17 @@ function ShoppingScreen({
   if (!week) return <p className="text-[var(--ink-soft)]">Сначала соберите неделю на экране «Меню».</p>
   const buyable = lines.filter((line) => line.toBuy > 0)
   const groups = groupShopping(buyable)
-  const done = buyable.filter((line) => checked.includes(line.ingredientId)).length
+  const done = buyable.filter((line) => isShoppingItemChecked(checked, line)).length
   const progress = buyable.length === 0 ? 0 : Math.round((done / buyable.length) * 100)
 
   return (
     <section>
-      <div className="flex items-end justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
           <h2 className="serif text-3xl">Докупить</h2>
           <p className="text-sm text-[var(--ink-soft)]">{buyable.length} поз. · {formatRub(shoppingTotal(lines))} · остатки уже вычтены · цены ориентировочные</p>
         </div>
-        <button type="button" onClick={onCopy} className="min-h-11 rounded-full bg-[var(--green)] px-4 text-sm text-white">Скопировать список</button>
+        <button type="button" onClick={onCopy} className="min-h-11 shrink-0 whitespace-nowrap rounded-full bg-[var(--green)] px-4 text-sm text-white">Скопировать список</button>
       </div>
       <div className="mt-3 h-2 overflow-hidden rounded-full bg-[var(--line)]">
         <div className="h-full bg-[var(--green)]" style={{ width: `${progress}%` }} />
@@ -1236,11 +1285,17 @@ function ShoppingScreen({
             <h3 className="font-semibold">{group.category}</h3>
             <ul className="mt-2 grid gap-2">
               {group.lines.map((line) => {
-                const isChecked = checked.includes(line.ingredientId)
+                const itemKey = shoppingItemKey(line)
+                const isChecked = isShoppingItemChecked(checked, itemKey)
                 return (
-                  <li key={line.ingredientId} className={`rounded-2xl px-3 py-2 ${isChecked ? 'bg-[var(--green-soft)]' : 'bg-[var(--paper)]'}`}>
-                    <button type="button" onClick={() => onToggle(line.ingredientId)} className="flex min-h-14 w-full items-center justify-between text-left">
-                      <span>
+                  <li key={itemKey} className={`rounded-2xl px-3 py-2 ${isChecked ? 'bg-[var(--green-soft)]' : 'bg-[var(--paper)]'}`}>
+                    <button
+                      type="button"
+                      aria-pressed={isChecked}
+                      onClick={() => onToggle(itemKey)}
+                      className="flex min-h-14 w-full items-center justify-between gap-3 text-left"
+                    >
+                      <span className="min-w-0">
                         <span className={`block ${isChecked ? 'line-through' : ''}`}>{line.name}</span>
                         <span className="text-sm text-[var(--ink-soft)]">
                           {line.atHome > 0
@@ -1248,14 +1303,14 @@ function ShoppingScreen({
                             : `По рецептам: ${formatAmount(line.ingredientId, line.toBuy)}`}
                         </span>
                       </span>
-                      <span className="text-sm">{formatRub(line.cost)}</span>
+                      <span className="shrink-0 whitespace-nowrap text-sm">{formatRub(line.cost)}</span>
                     </button>
                     <BuyAmountEditor
-                      ingredientId={line.ingredientId}
+                      ingredientId={itemKey}
                       fallbackAmount={line.toBuy}
-                      fallbackUnit={getIngredient(line.ingredientId).unit}
-                      value={buyOverrides[line.ingredientId]}
-                      onChange={(override) => onBuyOverride(line.ingredientId, override)}
+                      fallbackUnit={getIngredient(itemKey).unit}
+                      value={buyOverrides[itemKey]}
+                      onChange={(override) => onBuyOverride(itemKey, override)}
                     />
                   </li>
                 )
@@ -1320,7 +1375,7 @@ function FridgeScreen({
   onOpen,
 }: {
   leftovers: Leftover[]
-  onChange: (leftovers: Leftover[]) => void
+  onChange: (leftovers: Leftover[], pace?: SavePace) => void
   onRebuild: () => void
   onOpen: (recipeId: string) => void
 }) {
@@ -1343,8 +1398,8 @@ function FridgeScreen({
     onChange([...rest, next])
   }
 
-  function updateAmount(item: Leftover, amount: number) {
-    onChange(leftovers.map((row) => (row.ingredientId === item.ingredientId ? { ...row, amount } : row)))
+  function updateAmount(item: Leftover, amount: number, pace: SavePace = 'fast') {
+    onChange(leftovers.map((row) => (row.ingredientId === item.ingredientId ? { ...row, amount } : row)), pace)
   }
 
   function addProduct() {
@@ -1442,7 +1497,7 @@ function FridgeScreen({
                   const raw = event.target.value
                   setAmountDrafts((prev) => ({ ...prev, [item.ingredientId]: raw }))
                   const parsed = Number(raw.replace(',', '.'))
-                  if (Number.isFinite(parsed)) updateAmount(item, parsed)
+                  if (Number.isFinite(parsed)) updateAmount(item, parsed, 'debounced')
                 }}
                 onBlur={() => setAmountDrafts((prev) => {
                   const next = { ...prev }
@@ -1650,7 +1705,7 @@ function SettingsDrawer({
       <div className="h-full w-full max-w-md overflow-y-auto bg-[var(--paper)] p-4" onClick={(event) => event.stopPropagation()}>
         <button type="button" onClick={onClose} className="min-h-11 text-[var(--green)]">Закрыть</button>
         <h2 className="serif mt-2 text-3xl">Настройки</h2>
-        <p className="mt-2 text-sm text-[var(--ink-soft)]">Всё хранится в этом браузере. Можно выгрузить копию и загрузить её позже.</p>
+        <p className="mt-2 text-sm text-[var(--ink-soft)]">Данные синхронизируются между устройствами и сохраняются в этом браузере. Можно выгрузить копию и загрузить её позже.</p>
         <button
           type="button"
           className="mt-4 min-h-12 w-full rounded-full bg-[var(--green)] text-white"
