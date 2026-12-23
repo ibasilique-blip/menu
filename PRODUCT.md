@@ -8,7 +8,7 @@ web
 
 ## Stack
 
-React + Vite + TypeScript + Tailwind, as specified in the brief. Persistence is `localStorage` with JSON export/import. No backend.
+React + Vite + TypeScript + Tailwind, as specified in the brief. Persistence is a `localStorage` cache plus shared Supabase state (`public.menu_app_state`, row `default`) with JSON export/import.
 
 ## Users
 
