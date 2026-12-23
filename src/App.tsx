@@ -144,7 +144,7 @@ export default function App() {
     <div className="app-shell">
       <header className="sticky top-0 z-20 border-b border-[var(--line)] bg-[color:var(--stone)]/95 px-4 py-3 backdrop-blur-sm">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <p className="serif text-[1.35rem] leading-none text-[var(--green-deep)]">Меню на неделю</p>
             <p className="mt-1 text-sm text-[var(--ink-soft)]">Ужин сегодня и обед завтра, на двоих</p>
           </div>
@@ -433,16 +433,18 @@ export default function App() {
 
 function SyncBadge({ status, onRefresh }: { status: SyncStatus; onRefresh: () => void }) {
   const label = status === 'syncing' ? 'Синхронизация…' : status === 'offline' ? 'Офлайн' : 'Синхронизировано'
+  const compact = status === 'syncing' ? 'Синхр.' : status === 'offline' ? 'Офлайн' : 'Готово'
   return (
     <button
       type="button"
       onClick={onRefresh}
-      className="flex min-h-11 max-w-[9.5rem] items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--paper)] px-2.5 text-left text-xs text-[var(--ink-soft)]"
+      className="flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--paper)] px-2.5 text-left text-xs text-[var(--ink-soft)]"
       aria-label={`${label}. Обновить синхронизацию`}
       title="Обновить синхронизацию"
     >
       <RefreshCw size={14} className={status === 'syncing' ? 'animate-spin' : ''} />
-      <span className="truncate">{label}</span>
+      <span className="whitespace-nowrap sm:hidden">{compact}</span>
+      <span className="hidden whitespace-nowrap sm:inline">{label}</span>
     </button>
   )
 }
@@ -1266,12 +1268,12 @@ function ShoppingScreen({
 
   return (
     <section>
-      <div className="flex items-end justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
           <h2 className="serif text-3xl">Докупить</h2>
           <p className="text-sm text-[var(--ink-soft)]">{buyable.length} поз. · {formatRub(shoppingTotal(lines))} · остатки уже вычтены · цены ориентировочные</p>
         </div>
-        <button type="button" onClick={onCopy} className="min-h-11 rounded-full bg-[var(--green)] px-4 text-sm text-white">Скопировать список</button>
+        <button type="button" onClick={onCopy} className="min-h-11 shrink-0 whitespace-nowrap rounded-full bg-[var(--green)] px-4 text-sm text-white">Скопировать список</button>
       </div>
       <div className="mt-3 h-2 overflow-hidden rounded-full bg-[var(--line)]">
         <div className="h-full bg-[var(--green)]" style={{ width: `${progress}%` }} />
@@ -1291,9 +1293,9 @@ function ShoppingScreen({
                       type="button"
                       aria-pressed={isChecked}
                       onClick={() => onToggle(itemKey)}
-                      className="flex min-h-14 w-full items-center justify-between text-left"
+                      className="flex min-h-14 w-full items-center justify-between gap-3 text-left"
                     >
-                      <span>
+                      <span className="min-w-0">
                         <span className={`block ${isChecked ? 'line-through' : ''}`}>{line.name}</span>
                         <span className="text-sm text-[var(--ink-soft)]">
                           {line.atHome > 0
@@ -1301,7 +1303,7 @@ function ShoppingScreen({
                             : `По рецептам: ${formatAmount(line.ingredientId, line.toBuy)}`}
                         </span>
                       </span>
-                      <span className="text-sm">{formatRub(line.cost)}</span>
+                      <span className="shrink-0 whitespace-nowrap text-sm">{formatRub(line.cost)}</span>
                     </button>
                     <BuyAmountEditor
                       ingredientId={itemKey}
