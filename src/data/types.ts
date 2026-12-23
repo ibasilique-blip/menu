@@ -7,7 +7,7 @@ export type IngredientCategory =
   | 'Сыр и молочное'
   | 'Соусы и специи'
 
-export type Unit = 'г' | 'мл' | 'шт'
+export type Unit = 'г' | 'мл' | 'шт' | 'ч. л.' | 'ст. л.' | 'зубч.' | 'уп'
 
 export type Macros = {
   kcal: number
@@ -29,8 +29,10 @@ export type Ingredient = {
   shelfLifeDays: number
   standardPackGrams: number
   unit: Unit
-  /** граммы в 1 шт, если unit === 'шт' */
+  /** граммы в 1 шт / зубчике / ложке */
   gramsPerPiece?: number
+  gramsPerTeaspoon?: number
+  gramsPerTablespoon?: number
   perishable?: boolean
 }
 
@@ -65,6 +67,8 @@ export type Recipe = {
   steps: RecipeStep[]
   compatibleSaladIds: string[]
   note?: string
+  /** Суп: только слот обеда, никогда не ужин */
+  isSoup?: boolean
 }
 
 export type Substitution = {
@@ -93,6 +97,8 @@ export type DaySlot = {
   cookLabel: string
   lunchLabel: string
   recipeId: string
+  /** Если задан и отличается от ужина — отдельное блюдо на обед, сюда можно ставить суп */
+  lunchRecipeId?: string
   saladId: string
   busy: boolean
   mainSwaps: Record<string, Swap>
@@ -112,6 +118,14 @@ export type Leftover = {
   ingredientId: string
   amount: number
   urgent: boolean
+  customName?: string
+  customUnit?: Unit
+  customCategory?: IngredientCategory
+}
+
+export type BuyOverride = {
+  amount: number
+  unit: Unit
 }
 
 export type Ratings = Record<string, Partial<Record<RatingPerson, RatingValue>>>

@@ -1,7 +1,12 @@
 import { CATEGORIES, type IngredientCategory, type Leftover, type WeekPlan } from '../data/types'
-import { getIngredient } from '../data/ingredients'
+import { findIngredient, findIngredientByName, getIngredient } from '../data/ingredients'
 import { getRecipe } from '../data/salads'
+import type { BuyOverride, Unit } from '../data/types'
 import { formatAmount, priceForAmount, resolveLines, roundAmount } from './nutrition'
+
+function lunchRecipeIdOf(day: { recipeId: string; lunchRecipeId?: string }): string {
+  return day.lunchRecipeId && day.lunchRecipeId !== day.recipeId ? day.lunchRecipeId : day.recipeId
+}
 
 export type ShoppingLine = {
   ingredientId: string
@@ -14,15 +19,63 @@ export type ShoppingLine = {
   cost: number
 }
 
+function leftoverHomeAmount(leftover: Leftover, ingredientId: string): number {
+  if (leftover.ingredientId === ingredientId) return leftover.amount
+  const ingredient = findIngredient(ingredientId)
+  if (!ingredient) return 0
+  if (leftover.customName && leftover.customName.trim().toLocaleLowerCase('ru-RU') === ingredient.name.toLocaleLowerCase('ru-RU')) {
+    return convertAmount(leftover.amount, leftover.customUnit ?? ingredient.unit, ingredient.unit, ingredientId)
+  }
+  const matched = leftover.customName ? findIngredientByName(leftover.customName) : undefined
+  if (matched?.id === ingredientId) {
+    return convertAmount(leftover.amount, leftover.customUnit ?? matched.unit, matched.unit, ingredientId)
+  }
+  return 0
+}
+
+function convertAmount(amount: number, from: Unit, to: Unit, ingredientId: string): number {
+  if (from === to) return amount
+  const ingredient = findIngredient(ingredientId)
+  if (!ingredient) return amount
+  const grams = (() => {
+    if (from === 'г' || from === 'мл') return amount
+    if (from === 'шт' || from === 'зубч.') return amount * (ingredient.gramsPerPiece ?? 1)
+    if (from === 'ч. л.') return amount * (ingredient.gramsPerTeaspoon ?? 5)
+    if (from === 'ст. л.') return amount * (ingredient.gramsPerTablespoon ?? 15)
+    if (from === 'уп') return amount * (ingredient.standardPackGrams || 100)
+    return amount
+  })()
+  if (to === 'г' || to === 'мл') return grams
+  if (to === 'шт' || to === 'зубч.') return grams / (ingredient.gramsPerPiece ?? 1)
+  if (to === 'ч. л.') return grams / (ingredient.gramsPerTeaspoon ?? 5)
+  if (to === 'ст. л.') return grams / (ingredient.gramsPerTablespoon ?? 15)
+  if (to === 'уп') return grams / (ingredient.standardPackGrams || 100)
+  return amount
+}
+
+export function buyAmountInIngredientUnit(ingredientId: string, override: BuyOverride): number {
+  const ingredient = getIngredient(ingredientId)
+  return convertAmount(override.amount, override.unit, ingredient.unit, ingredientId)
+}
+
 export function buildShoppingList(week: WeekPlan, leftovers: Leftover[]): ShoppingLine[] {
   const needed = new Map<string, number>()
 
   for (const day of week.days) {
     const main = getRecipe(day.recipeId)
+    const lunchId = lunchRecipeIdOf(day)
+    const lunch = getRecipe(lunchId)
     const salad = getRecipe(day.saladId)
+    const dinnerFactor = lunchId === day.recipeId ? 1 : 0.5
+    const lunchFactor = lunchId === day.recipeId ? 0 : 0.5
     if (!day.mainCooked) {
       for (const line of resolveLines(main, day.mainSwaps)) {
-        needed.set(line.ingredientId, (needed.get(line.ingredientId) ?? 0) + line.amount)
+        needed.set(line.ingredientId, (needed.get(line.ingredientId) ?? 0) + line.amount * dinnerFactor)
+      }
+      if (lunchFactor > 0) {
+        for (const line of resolveLines(lunch, {})) {
+          needed.set(line.ingredientId, (needed.get(line.ingredientId) ?? 0) + line.amount * lunchFactor)
+        }
       }
     }
     if (!day.saladCooked) {
@@ -32,13 +85,24 @@ export function buildShoppingList(week: WeekPlan, leftovers: Leftover[]): Shoppi
     }
   }
 
-  const home = new Map(leftovers.map((item) => [item.ingredientId, item.amount]))
+  const home = new Map<string, number>()
+  for (const leftover of leftovers) {
+    if (findIngredient(leftover.ingredientId)) {
+      home.set(leftover.ingredientId, (home.get(leftover.ingredientId) ?? 0) + leftover.amount)
+    }
+    for (const ingredientId of needed.keys()) {
+      if (leftover.ingredientId === ingredientId) continue
+      const extra = leftoverHomeAmount(leftover, ingredientId)
+      if (extra > 0) home.set(ingredientId, (home.get(ingredientId) ?? 0) + extra)
+    }
+  }
 
   const lines: ShoppingLine[] = []
   for (const [ingredientId, amount] of needed) {
     const ingredient = getIngredient(ingredientId)
     const atHome = home.get(ingredientId) ?? 0
     const toBuy = Math.max(0, roundAmount(amount - atHome, ingredientId))
+    if (!Number.isFinite(toBuy) || !Number.isFinite(amount)) continue
     lines.push({
       ingredientId,
       name: ingredient.name,
