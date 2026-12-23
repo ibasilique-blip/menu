@@ -66,7 +66,17 @@ export function toggleDayCooked(
 
   const recipe = getRecipe(kind === 'main' ? day.recipeId : day.saladId)
   const swaps = kind === 'main' ? day.mainSwaps : day.saladSwaps
-  const applied = applyDeduction(leftovers, recipeDeduction(recipe, swaps))
+  const needed = recipeDeduction(recipe, swaps)
+  if (kind === 'main' && day.lunchRecipeId && day.lunchRecipeId !== day.recipeId) {
+    const lunchNeed = recipeDeduction(getRecipe(day.lunchRecipeId))
+    for (const [ingredientId, amount] of Object.entries(lunchNeed)) {
+      needed[ingredientId] = roundAmount(((needed[ingredientId] ?? 0) * 0.5) + amount * 0.5, ingredientId)
+    }
+    for (const ingredientId of Object.keys(needed)) {
+      if (!(ingredientId in lunchNeed)) needed[ingredientId] = roundAmount(needed[ingredientId] * 0.5, ingredientId)
+    }
+  }
+  const applied = applyDeduction(leftovers, needed)
   return {
     leftovers: applied.leftovers,
     week: {

@@ -51,9 +51,9 @@ type SaladProfile = {
   family: string
 }
 
-const VITAMIN_C_IDS = ['bell-pepper', 'broccoli', 'tomato', 'tomatoes-canned', 'tomato-paste', 'lime', 'apple', 'cauliflower']
-const CRISP_IDS = ['cucumber', 'tomato', 'bell-pepper', 'daikon', 'napa', 'apple', 'lime', 'dill', 'apple-vinegar']
-const PRIMARY_VEGS = ['spinach-fresh', 'spinach-frozen', 'beet', 'beet-cooked', 'broccoli', 'cucumber', 'tomato', 'daikon', 'bell-pepper', 'zucchini', 'cauliflower', 'napa']
+const VITAMIN_C_IDS = ['bell-pepper', 'broccoli', 'tomato', 'tomatoes-canned', 'tomato-paste', 'lime', 'apple', 'cauliflower', 'radish']
+const CRISP_IDS = ['cucumber', 'tomato', 'bell-pepper', 'daikon', 'napa', 'apple', 'lime', 'dill', 'apple-vinegar', 'radish']
+const PRIMARY_VEGS = ['spinach-fresh', 'spinach-frozen', 'beet', 'beet-cooked', 'broccoli', 'cucumber', 'tomato', 'daikon', 'bell-pepper', 'zucchini', 'cauliflower', 'napa', 'radish']
 
 const SALAD_SIGNATURE: Record<string, string> = {
   'salad-tuna-beans': 'Тунец, фасоль и шпинат',
@@ -74,6 +74,15 @@ const SALAD_SIGNATURE: Record<string, string> = {
   'salad-beet-horseradish': 'Свёкла с хреном и яблоком',
   'salad-apple-carrot-mustard': 'Яблоко, тёртая морковь и перец',
   'salad-warm-truffle': 'Тёплый шпинат с трюфельным маслом',
+  'salad-radish-cucumber': 'Редис, огурец и укроп',
+  'salad-chickpea-pepper': 'Нут, перец и лайм',
+  'salad-corn-tomato': 'Кукуруза, томаты и огурец',
+  'salad-shrimp-avocado': 'Креветки, авокадо и лайм',
+  'salad-egg-spinach': 'Яйца, шпинат и семечки',
+  'salad-napa-radish': 'Пекинская капуста и редис',
+  'salad-broccoli-mozzarella': 'Брокколи и моцарелла',
+  'salad-tuna-cucumber': 'Тунец, огурец и укроп',
+  'salad-white-beans-dill': 'Белая фасоль и перец',
 }
 
 const SALAD_FAMILY: Record<string, string> = {
@@ -95,6 +104,15 @@ const SALAD_FAMILY: Record<string, string> = {
   'salad-beet-horseradish': 'beet-iron',
   'salad-apple-carrot-mustard': 'apple-crunch',
   'salad-warm-truffle': 'warm-spinach',
+  'salad-radish-cucumber': 'radish-crunch',
+  'salad-chickpea-pepper': 'legume',
+  'salad-corn-tomato': 'tomato-fresh',
+  'salad-shrimp-avocado': 'avocado',
+  'salad-egg-spinach': 'iron-spinach',
+  'salad-napa-radish': 'asian-crunch',
+  'salad-broccoli-mozzarella': 'cheese-veg',
+  'salad-tuna-cucumber': 'tuna',
+  'salad-white-beans-dill': 'legume',
 }
 
 function idsOf(recipe: Recipe): Set<string> {

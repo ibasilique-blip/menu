@@ -1,5 +1,5 @@
 import { buildLeftoverWeek, LEFTOVER_PANTRY, LEFTOVER_PRESET_VERSION } from '../data/leftoverWeek'
-import type { Leftover, PersonView, Ratings, WeekPlan } from '../data/types'
+import type { BuyOverride, Leftover, PersonView, Ratings, WeekPlan } from '../data/types'
 
 const KEY = 'menu-na-nedelyu-v1'
 
@@ -13,6 +13,8 @@ export type PersistedState = {
   personView: PersonView
   ironFocus: boolean
   presetVersion: number
+  buyOverrides: Record<string, BuyOverride>
+  assembleCount: number
 }
 
 export const defaultState: PersistedState = {
@@ -25,6 +27,8 @@ export const defaultState: PersistedState = {
   personView: 'dmitriy',
   ironFocus: true,
   presetVersion: LEFTOVER_PRESET_VERSION,
+  buyOverrides: {},
+  assembleCount: 0,
 }
 
 function applyLeftoverPreset(state: PersistedState): PersistedState {
@@ -50,6 +54,8 @@ export function loadState(): PersistedState {
       ratings: parsed.ratings ?? {},
       ironFocus: parsed.ironFocus ?? true,
       presetVersion: parsed.presetVersion ?? 1,
+      buyOverrides: parsed.buyOverrides ?? {},
+      assembleCount: parsed.assembleCount ?? 0,
     }
     if (state.presetVersion < LEFTOVER_PRESET_VERSION) return applyLeftoverPreset(state)
     return state
@@ -77,6 +83,8 @@ export function importState(raw: string): PersistedState {
     ratings: parsed.ratings ?? {},
     ironFocus: parsed.ironFocus ?? true,
     presetVersion: parsed.presetVersion ?? LEFTOVER_PRESET_VERSION,
+    buyOverrides: parsed.buyOverrides ?? {},
+    assembleCount: parsed.assembleCount ?? 0,
   }
 }
 

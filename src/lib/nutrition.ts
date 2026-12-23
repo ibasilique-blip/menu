@@ -20,7 +20,10 @@ export function scaleMacros(macros: Macros, factor: number): Macros {
 
 export function gramsOf(ingredientId: string, amount: number): number {
   const ingredient = getIngredient(ingredientId)
-  if (ingredient.unit === 'шт') return amount * (ingredient.gramsPerPiece ?? 1)
+  if (ingredient.unit === 'шт' || ingredient.unit === 'зубч.') return amount * (ingredient.gramsPerPiece ?? 1)
+  if (ingredient.unit === 'ч. л.') return amount * (ingredient.gramsPerTeaspoon ?? 5)
+  if (ingredient.unit === 'ст. л.') return amount * (ingredient.gramsPerTablespoon ?? 15)
+  if (ingredient.unit === 'уп') return amount * (ingredient.standardPackGrams || 100)
   return amount
 }
 
@@ -49,6 +52,23 @@ export function slotIron(
   const main = recipeIron(getRecipe(recipeId), mainSwaps)
   const salad = recipeIron(getRecipe(saladId), saladSwaps)
   return (main + salad) * portionFactor(view)
+}
+
+export function dayIron(
+  recipeId: string,
+  lunchRecipeId: string | undefined,
+  saladId: string,
+  mainSwaps: Record<string, Swap>,
+  saladSwaps: Record<string, Swap>,
+  view: PersonView,
+): number {
+  if (!lunchRecipeId || lunchRecipeId === recipeId) {
+    return slotIron(recipeId, saladId, mainSwaps, saladSwaps, view)
+  }
+  const dinner = recipeIron(getRecipe(recipeId), mainSwaps) * mealFactor(view)
+  const lunch = recipeIron(getRecipe(lunchRecipeId)) * mealFactor(view)
+  const salad = recipeIron(getRecipe(saladId), saladSwaps) * portionFactor(view)
+  return dinner + lunch + salad
 }
 
 export function linesHaveVitaminC(recipe: Recipe, swaps: Record<string, Swap> = {}): boolean {
@@ -118,7 +138,7 @@ export function formatIron(mg: number): string {
 export function priceForAmount(ingredientId: string, amount: number): number {
   const ingredient = getIngredient(ingredientId)
   if (ingredient.unit === 'шт') return amount * ingredient.approxPricePerUnit
-  return (amount / 100) * ingredient.approxPricePerUnit
+  return (gramsOf(ingredientId, amount) / 100) * ingredient.approxPricePerUnit
 }
 
 export function portionFactor(view: PersonView): number {
@@ -165,8 +185,15 @@ export function resolveLines(recipe: Recipe, swaps: Record<string, Swap> = {}): 
 }
 
 export function roundAmount(amount: number, ingredientId: string): number {
+  if (!Number.isFinite(amount)) return 0
   const unit = getIngredient(ingredientId).unit
-  if (unit === 'шт') return Math.round(amount * 10) / 10
+  if (unit === 'зубч.') {
+    if (amount > 0 && amount < 0.5) return 0.5
+    return Math.round(amount * 2) / 2
+  }
+  if (unit === 'шт' || unit === 'ч. л.' || unit === 'ст. л.' || unit === 'уп') {
+    return Math.round(amount * 4) / 4
+  }
   if (amount < 20) return Math.round(amount * 10) / 10
   return Math.round(amount)
 }
@@ -197,6 +224,23 @@ export function slotMacros(
   return scaleMacros(addMacros(main, salad), portionFactor(view))
 }
 
+export function dayMacros(
+  recipeId: string,
+  lunchRecipeId: string | undefined,
+  saladId: string,
+  mainSwaps: Record<string, Swap>,
+  saladSwaps: Record<string, Swap>,
+  view: PersonView,
+): Macros {
+  if (!lunchRecipeId || lunchRecipeId === recipeId) {
+    return slotMacros(recipeId, saladId, mainSwaps, saladSwaps, view)
+  }
+  const dinner = scaleMacros(recipeMacros(getRecipe(recipeId), mainSwaps), mealFactor(view))
+  const lunch = scaleMacros(recipeMacros(getRecipe(lunchRecipeId)), mealFactor(view))
+  const salad = scaleMacros(recipeMacros(getRecipe(saladId), saladSwaps), portionFactor(view))
+  return addMacros(addMacros(dinner, lunch), salad)
+}
+
 export function formatMacros(macros: Macros): string {
   return `${Math.round(macros.kcal)} ккал · Б ${Math.round(macros.p)} · Ж ${Math.round(macros.f)} · У ${Math.round(macros.c)}`
 }
@@ -204,5 +248,13 @@ export function formatMacros(macros: Macros): string {
 export function formatAmount(ingredientId: string, amount: number): string {
   const ingredient = getIngredient(ingredientId)
   const rounded = roundAmount(amount, ingredientId)
-  return `${rounded} ${ingredient.unit}`
+  const pretty = Number.isInteger(rounded) ? String(rounded) : String(rounded).replace('.', ',')
+  return `${pretty} ${ingredient.unit}`
+}
+
+export function formatPlainAmount(amount: number, unit: string): string {
+  if (!Number.isFinite(amount)) return `0 ${unit}`
+  const rounded = Math.round(amount * 100) / 100
+  const pretty = Number.isInteger(rounded) ? String(rounded) : String(rounded).replace('.', ',')
+  return `${pretty} ${unit}`
 }
