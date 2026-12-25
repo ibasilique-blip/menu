@@ -59,6 +59,15 @@ function download(state: PersistedState) {
 }
 
 type Preview = { title: string; next: PersistedState }
+function readRecovery(key: string) {
+  try {
+    const raw = localStorage.getItem(key)
+    return { error: '', preview: raw ? { title: 'Резервная копия', next: importState(raw) } : null }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : 'Не удалось прочитать копию.', preview: null }
+  }
+}
+
 export function MenuSettings({ account, state, queue, onClose, onApplied }: {
   account: Account
   state: PersistedState
@@ -68,22 +77,16 @@ export function MenuSettings({ account, state, queue, onClose, onApplied }: {
 }) {
   const ref = useModal()
   const input = useRef<HTMLInputElement>(null)
-  const [preview, setPreview] = useState<Preview | null>(null)
-  const [error, setError] = useState('')
-  const [reading, setReading] = useState(false)
   const restoreKey = account.storageKey + ':restore'
+  const [recovery] = useState(() => readRecovery(restoreKey))
+  const [preview, setPreview] = useState<Preview | null>(recovery.preview)
+  const [error, setError] = useState(recovery.error)
+  const [reading, setReading] = useState(false)
   const changes = preview ? compareMenus(state, preview.next) : []
 
   function fail(e: unknown) {
     setError(e instanceof Error ? e.message : 'Не удалось прочитать сохранение.')
   }
-
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(restoreKey)
-      if (raw) setPreview({ title: 'Резервная копия', next: importState(raw) })
-    } catch (e) { fail(e) }
-  }, [restoreKey])
 
   function close() {
     localStorage.removeItem(restoreKey)

@@ -87,6 +87,20 @@ function itemChange(base: Menu, target: Menu, empty: boolean) {
   if (changed.length === 1) return { id: changed[0], checked: b.has(changed[0]) }
 }
 
+function nextTarget(j: Journal) {
+  if (j.empty || !same({ ...j.base, checkedShopping: [] }, { ...j.state, checkedShopping: [] })) return j.state
+  // Several marks made offline each get a separate idempotent receipt. The
+  // desired state stays intact until the last acknowledgement arrives.
+  const before = new Set(j.base.checkedShopping), desired = new Set(j.state.checkedShopping)
+  for (const id of new Set([...before, ...desired])) {
+    if (before.has(id) === desired.has(id)) continue
+    if (desired.has(id)) before.add(id)
+    else before.delete(id)
+    return { ...j.base, checkedShopping: [...before] }
+  }
+  return j.state
+}
+
 function dirty(j: Journal) {
   return !!j.flight || !same(j.base, j.state)
 }
@@ -220,7 +234,8 @@ export class SyncQueue {
       }
       if (!dirty(j) || j.revision === null) return
       if (!op) {
-        op = { id: crypto.randomUUID(), revision: j.revision, target: j.state, item: itemChange(j.base, j.state, j.empty) }
+        const target = nextTarget(j)
+        op = { id: crypto.randomUUID(), revision: j.revision, target, item: itemChange(j.base, target, j.empty) }
         this.persist({ ...j, flight: op })
       }
       this.show('pending')

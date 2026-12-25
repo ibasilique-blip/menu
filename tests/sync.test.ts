@@ -340,3 +340,39 @@ test('individual ratings on the same recipe merge independently', async t => {
   assert.equal(b.get().status, 'synced')
   assert.deepEqual(server.state.ratings['squid-wok'], { dmitriy: 'love', girlfriend: 'ok' })
 })
+
+test('a batch of offline shopping marks drains one item and one operation ID at a time', async t => {
+  const server = new Server(), disk = new Disk()
+  server.state.checkedShopping = ['apple']
+  const q = phone(t, server, disk)
+  await q.refresh()
+  q.edit(prev => ({ ...prev, checkedShopping: ['tomato', 'daikon'] }))
+  q.stop()
+  const reopened = phone(t, server, disk)
+  await reopened.refresh()
+  assert.deepEqual(server.writes.map(item => item.item), [
+    { id: 'apple', checked: false }, { id: 'tomato', checked: true }, { id: 'daikon', checked: true },
+  ])
+  assert.equal(server.receipts.size, 3)
+  assert.deepEqual(server.state.checkedShopping, ['tomato', 'daikon'])
+  assert.equal(reopened.get().status, 'synced')
+})
+
+test('a legacy row is normalized on the first change without overwriting it on initial read', async t => {
+  const server = new Server()
+  const q = phone(t, {
+    read: async () => server.revision === 1 ? {
+      revision: 1, state: { ...server.state, _sync: { clientId: 'old', revision: 45 } },
+    } : server.snapshot(),
+    write: op => server.write(op),
+  })
+  await q.refresh()
+  assert.equal(server.writes.length, 0)
+  q.edit(marked('potato'))
+  await q.refresh()
+  assert.equal(server.writes[0].item, undefined)
+  q.edit(marked('tomato'))
+  await q.refresh()
+  assert.deepEqual(server.writes[1].item, { id: 'tomato', checked: true })
+  assert.deepEqual(server.state.checkedShopping, ['potato', 'tomato'])
+})

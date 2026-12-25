@@ -88,11 +88,14 @@ function Membership({ user, children }: { user: User; children: (account: Accoun
   const last = prefix + ':membership'
   useEffect(() => {
     let alive = true
+    let request = 0
     const verify = async () => {
+      const current = ++request
       try {
+        if (!navigator.onLine) throw new Error('Нет связи')
         const { data, error, status } = await getSupabaseClient().from('menu_household_members')
           .select('household_id').eq('user_id', user.id).maybeSingle()
-        if (!alive) return
+        if (!alive || request !== current) return
         if (error && status === 0) throw error
         if (error || !data?.household_id) {
           setHome('')
@@ -104,7 +107,7 @@ function Membership({ user, children }: { user: User; children: (account: Accoun
         setHome(data.household_id)
         setMessage('')
       } catch {
-        if (!alive) return
+        if (!alive || request !== current) return
         let cached: string | null = null
         try { cached = localStorage.getItem(last) } catch { /* storage unavailable */ }
         // A remembered membership is only a key to this account’s local cache.
