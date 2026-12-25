@@ -1,0 +1,48 @@
+name: Menu checks
+
+on:
+  push:
+    branches: [codex/menu-fixes-01-05]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test --if-present
+      - run: npm run build
+  database:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: menu_test
+          POSTGRES_PASSWORD: disposable-local-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d menu_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check migration twice, grants, row policies and replay
+        env:
+          PGPASSWORD: disposable-local-test
+        run: |
+          psql -X -h 127.0.0.1 -U postgres -d menu_test -v ON_ERROR_STOP=1 \
+            -f supabase/test-bootstrap.sql -f supabase/schema.sql -f supabase/schema.sql -f supabase/test.sql
