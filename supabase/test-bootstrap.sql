@@ -30,6 +30,8 @@ create table public.menu_app_state (
   updated_at timestamptz not null default now()
 );
 alter table public.menu_app_state enable row level security;
+create policy "Allow public access to menu_app_state" on public.menu_app_state
+  for all to anon, authenticated using (true) with check (true);
 create policy menu_app_state_anon_all on public.menu_app_state
   for all to anon, authenticated using (true) with check (true);
 insert into public.menu_app_state(id, state, updated_at)

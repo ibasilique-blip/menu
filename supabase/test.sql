@@ -13,6 +13,11 @@ begin
       and s.state = '{"week":null,"leftovers":[],"checkedShopping":[],"budgetCap":5000}'::jsonb
       and s.updated_at = b.updated_at and s.updated_at = '2026-12-01 00:00:00+00'::timestamptz
   ) then raise exception 'Migration did not preserve the original row'; end if;
+  if exists (
+    select 1 from pg_policies where schemaname = 'public'
+      and tablename in ('menu_app_state', 'menu_household_members')
+      and (cmd <> 'SELECT' or roles <> array['authenticated']::name[])
+  ) then raise exception 'Unexpected policy after migration'; end if;
   if not exists (
     select 1 from pg_publication_tables where pubname = 'supabase_realtime'
       and schemaname = 'public' and tablename = 'menu_app_state'

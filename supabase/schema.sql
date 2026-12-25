@@ -43,7 +43,9 @@ create table if not exists public.menu_household_members (
 alter table public.menu_household_members enable row level security;
 alter table public.menu_app_state enable row level security;
 
+-- Known legacy policy names. Any other policy still aborts the migration.
 drop policy if exists menu_app_state_anon_all on public.menu_app_state;
+drop policy if exists "Allow public access to menu_app_state" on public.menu_app_state;
 drop policy if exists menu_read_own_membership on public.menu_household_members;
 drop policy if exists menu_read_own_household on public.menu_app_state;
 
