@@ -15,7 +15,7 @@ import { findIngredient, findIngredientByName, getIngredient, ingredients } from
 import { isLeftoverWeek } from './data/leftoverWeek'
 import { mainRecipes } from './data/recipes'
 import { getRecipe, isSoupRecipe, recipes, saladRecipes } from './data/salads'
-import { substitutionsFor } from './data/substitutions'
+import { preparationFor, recipeSelection, substitutionsFor } from './data/substitutions'
 import type {
   DaySlot,
   Leftover,
@@ -65,14 +65,9 @@ import {
   toggleCheckedShopping,
   type ShoppingLine,
 } from './lib/shopping'
-import {
-  defaultState,
-  exportState,
-  importState,
-  leftoverPresetState,
-  loadState,
-  type PersistedState,
-} from './lib/storage'
+import { leftoverPresetState, type PersistedState } from './lib/storage'
+import Household, { type Account } from './Household'
+import { MenuSettings, ConflictDialog } from './MenuSettings'
 import type { SyncStatus } from './lib/cloudSync'
 import { useCloudSync } from './lib/useCloudSync'
 
@@ -84,15 +79,18 @@ type OpenRecipe = { recipeId: string; dayId?: string; kind?: 'main' | 'salad' }
 const QUICK_LEFTOVERS = ['bulgur', 'white-beans', 'beet', 'daikon', 'carrot-grated', 'spinach-fresh', 'bell-pepper', 'cucumber', 'tomato']
 
 export default function App() {
-  const [state, setState] = useState<PersistedState>(() => loadState())
+  return <Household>{account => <Menu account={account} />}</Household>
+}
+
+function Menu({ account }: { account: Account }) {
+  const { state, status: syncStatus, queue, message, conflicts, pending } = useCloudSync(account.storageKey, account.household)
   const [tab, setTab] = useState<Tab>('menu')
   const [open, setOpen] = useState<OpenRecipe | null>(null)
-  const [cook, setCook] = useState<OpenRecipe | null>(null)
-  const [settings, setSettings] = useState(false)
+  const [cook, setCook] = useState<string | null>(null)
+  const [settings, setSettings] = useState(() => !!localStorage.getItem(account.storageKey + ':restore'))
   const [swapTarget, setSwapTarget] = useState<{ ingredientId: string } | null>(null)
   const [dishSwap, setDishSwap] = useState<{ dayId: string; offset: number } | null>(null)
   const [toast, setToast] = useState('')
-  const { status: syncStatus, markPace, refresh } = useCloudSync(state, setState)
 
   useEffect(() => {
     if (!toast) return
@@ -105,13 +103,7 @@ export default function App() {
   const groceryTotal = shoppingTotal(shopping)
 
   function patch(partial: Partial<PersistedState>, pace: SavePace = 'fast') {
-    markPace(pace)
-    setState((prev) => ({ ...prev, ...partial }))
-  }
-
-  function replaceState(next: PersistedState | ((prev: PersistedState) => PersistedState)) {
-    markPace('fast')
-    setState(next)
+    return queue.edit(prev => ({ ...prev, ...partial }), { slow: pace === 'debounced' })
   }
 
   function busyMap(plan: WeekPlan | null): Record<string, boolean> {
@@ -132,13 +124,24 @@ export default function App() {
       ironFocus: state.ironFocus,
       seed: 2200 + nextCount * 17,
     })
-    patch({ week: plan, checkedShopping: [], assembleCount: nextCount })
+    if (!patch({ week: plan, checkedShopping: [], assembleCount: nextCount })) return
     setToast('Неделя пересобрана: ужины без супов, салаты подобраны')
   }
 
   const activeRecipe = open ? getRecipe(open.recipeId) : null
   const activeDay = open?.dayId && week ? week.days.find((day) => day.id === open.dayId) : undefined
-  const activeSwaps = activeDay && open?.kind === 'salad' ? activeDay.saladSwaps : activeDay?.mainSwaps ?? {}
+  const selection = activeRecipe ? recipeSelection(activeRecipe, activeDay) : null
+  const cookingKey = JSON.stringify([
+    open, selection?.field, selection?.preparation?.steps,
+    activeDay?.lunchRecipeId === activeRecipe?.id,
+  ])
+
+  function saveSwaps(field: 'mainSwaps' | 'saladSwaps', swaps: Record<string, Swap>) {
+    if (!week || !activeDay) return
+    return patch({ week: { ...week, days: week.days.map((day) =>
+      day.id === activeDay.id ? { ...day, [field]: swaps } : day,
+    ) } })
+  }
 
   return (
     <div className="app-shell">
@@ -149,7 +152,7 @@ export default function App() {
             <p className="mt-1 text-sm text-[var(--ink-soft)]">Ужин сегодня и обед завтра, на двоих</p>
           </div>
           <div className="flex items-center gap-2">
-            <SyncBadge status={syncStatus} onRefresh={() => void refresh()} />
+            <SyncBadge status={syncStatus} onRefresh={() => void queue.refresh()} />
             <button
               type="button"
               className="grid h-11 w-11 place-items-center rounded-full border border-[var(--line)] bg-[var(--paper)]"
@@ -160,6 +163,12 @@ export default function App() {
             </button>
           </div>
         </div>
+        {message && !conflicts.length && (
+          <div className="mx-auto mt-2 flex max-w-5xl items-center justify-between gap-2 text-sm" role="status">
+            <span>{message} {pending && 'Есть неотправленные изменения.'}</span>
+            <button type="button" className="min-h-11 text-[var(--green)]" onClick={() => void queue.refresh()}>Повторить</button>
+          </div>
+        )}
       </header>
 
       <main className="mx-auto max-w-5xl px-4 py-4">
@@ -212,7 +221,7 @@ export default function App() {
               patch({ week: next.week, leftovers: next.leftovers })
             }}
             onLoadLeftoverWeek={() => {
-              replaceState((prev) => leftoverPresetState(prev))
+              if (!queue.edit(leftoverPresetState, { backup: true })) return
               setToast('Меню 22–28 дек загружено, остатки учтены')
             }}
             onOpenShop={() => setTab('shop')}
@@ -234,8 +243,7 @@ export default function App() {
               patch({ buyOverrides: next }, override ? 'debounced' : 'fast')
             }}
             onToggle={(id) => {
-              markPace('fast')
-              setState((prev) => ({ ...prev, checkedShopping: toggleCheckedShopping(prev.checkedShopping, id) }))
+              queue.edit((prev) => ({ ...prev, checkedShopping: toggleCheckedShopping(prev.checkedShopping, id) }))
             }}
             onCopy={async () => {
               const remaining = remainingShoppingLines(shopping, state.checkedShopping)
@@ -281,10 +289,10 @@ export default function App() {
               const baseWeek = released
                 ? { ...week, days: week.days.map((item) => (item.id === dayId ? released.day : item)) }
                 : week
-              patch({
+              if (!patch({
                 leftovers: released ? released.leftovers : state.leftovers,
                 week: assignRecipe(baseWeek, dayId, recipeId, state.ratings, released ? released.leftovers : state.leftovers, state.ironFocus),
-              })
+              })) return
               setToast(isSoupRecipe(recipeId) ? 'Суп поставлен на обед' : 'Блюдо поставлено в меню')
             }}
           />
@@ -310,13 +318,23 @@ export default function App() {
         </div>
       </aside>
 
-      {activeRecipe && open && (
+      {activeRecipe && open && selection && (
         <RecipeSheet
           recipe={activeRecipe}
           day={activeDay}
           kind={open.kind}
           view={state.personView}
-          swaps={open.dayId ? activeSwaps : {}}
+          selection={selection}
+          onRestore={() => {
+            if (!activeDay) return
+            const field = selection.field ?? 'mainSwaps'
+            const notes: Record<string, Swap> = {}
+            for (const [id, swap] of Object.entries(activeDay[field])) {
+              if (swap.customNote) notes[id] = { customNote: swap.customNote }
+            }
+            if (!saveSwaps(field, notes)) return
+            setToast('Исходный состав восстановлен')
+          }}
           ratings={state.ratings[activeRecipe.id] ?? {}}
           allRatings={state.ratings}
           ironFocus={state.ironFocus}
@@ -328,11 +346,11 @@ export default function App() {
           onOpenSalad={(recipeId) => setOpen({ recipeId, dayId: open.dayId, kind: 'salad' })}
           onPickSalad={(saladId) => {
             if (!week || !open.dayId) return
-            patch({ week: assignDaySalad(week, open.dayId, saladId) })
+            if (!patch({ week: assignDaySalad(week, open.dayId, saladId) })) return
             setToast('Салат поставлен в меню')
           }}
           onView={(personView) => patch({ personView })}
-          onCook={() => setCook(open)}
+          onCook={() => setCook(cookingKey)}
           onRate={(person, value) => {
             const current = state.ratings[activeRecipe.id] ?? {}
             patch({ ratings: { ...state.ratings, [activeRecipe.id]: { ...current, [person]: value } } })
@@ -341,25 +359,21 @@ export default function App() {
         />
       )}
 
-      {swapTarget && activeRecipe && open?.dayId && week && (
+      {swapTarget && activeRecipe && selection?.field && selection.preparation && (
         <SwapSheet
+          key={JSON.stringify([cookingKey, selection.swaps[swapTarget.ingredientId]])}
+          recipeId={activeRecipe.id}
           ingredientId={swapTarget.ingredientId}
+          current={selection.swaps[swapTarget.ingredientId]}
           onClose={() => setSwapTarget(null)}
           onApply={(swap) => {
-            const kind = open.kind === 'salad' ? 'saladSwaps' : 'mainSwaps'
-            patch({
-              week: {
-                ...week,
-                days: week.days.map((day) =>
-                  day.id === open.dayId
-                    ? { ...day, [kind]: { ...day[kind], [swapTarget.ingredientId]: swap } }
-                    : day,
-                ),
-              },
-              checkedShopping: [],
-            })
+            if (!selection.field) return
+            const swaps = { ...selection.swaps }
+            if (swap) swaps[swapTarget.ingredientId] = swap
+            else delete swaps[swapTarget.ingredientId]
+            if (!saveSwaps(selection.field, swaps)) return
             setSwapTarget(null)
-            setToast('Замена учтена в рецепте и покупках')
+            setToast('Рецепт обновлён')
           }}
         />
       )}
@@ -382,10 +396,10 @@ export default function App() {
             const baseWeek = released
               ? { ...week, days: week.days.map((item) => (item.id === dishSwap.dayId ? released.day : item)) }
               : week
-            patch({
+            if (!patch({
               leftovers: released ? released.leftovers : state.leftovers,
               week: applySwapOption(baseWeek, dishSwap.dayId, option.recipe.id, option.salad.id),
-            })
+            })) return
             setDishSwap(null)
             setToast(`Ужин заменён на «${option.recipe.title}»`)
           }}
@@ -393,34 +407,35 @@ export default function App() {
       )}
 
       {cook && (
-        <CookMode
-          recipe={getRecipe(cook.recipeId)}
-          swaps={
-            cook.dayId && week
-              ? cook.kind === 'salad'
-                ? week.days.find((day) => day.id === cook.dayId)?.saladSwaps ?? {}
-                : week.days.find((day) => day.id === cook.dayId)?.mainSwaps ?? {}
-              : {}
-          }
-          onClose={() => setCook(null)}
-        />
+        cook === cookingKey && activeRecipe && selection?.preparation ? (
+          <CookMode
+            recipe={{ ...activeRecipe, ...selection.preparation }}
+            swaps={selection.swaps}
+            onClose={() => setCook(null)}
+          />
+        ) : (
+          <div role="alert" className="fixed inset-0 z-50 bg-[var(--stone)] p-6">
+            Рецепт изменился. Проверьте состав перед продолжением готовки.
+            <button type="button" className="mt-3 block min-h-11 text-[var(--green)]" onClick={() => setCook(null)}>
+              Проверить рецепт
+            </button>
+          </div>
+        )
       )}
 
       {settings && (
-        <SettingsDrawer
+        <MenuSettings
+          account={account}
           state={state}
+          queue={queue}
           onClose={() => setSettings(false)}
-          onImport={(next) => {
-            replaceState(next)
+          onApplied={() => {
             setSettings(false)
-            setToast('Данные загружены')
-          }}
-          onReset={() => {
-            replaceState(defaultState)
-            setToast('Сохранённые данные очищены')
+            setToast('Изменения сохранены на устройстве')
           }}
         />
       )}
+      {conflicts.length > 0 && <ConflictDialog conflicts={conflicts} message={message} onResolve={queue.resolve} />}
 
       {toast && (
         <div className="pointer-events-none fixed bottom-24 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-full bg-[var(--green-deep)] px-4 py-2 text-sm text-white shadow-lg md:bottom-8">
@@ -432,8 +447,14 @@ export default function App() {
 }
 
 function SyncBadge({ status, onRefresh }: { status: SyncStatus; onRefresh: () => void }) {
-  const label = status === 'syncing' ? 'Синхронизация…' : status === 'offline' ? 'Офлайн' : 'Синхронизировано'
-  const compact = status === 'syncing' ? 'Синхр.' : status === 'offline' ? 'Офлайн' : 'Готово'
+  const [label, compact] = {
+    syncing: ['Синхронизация…', 'Синхр.'],
+    pending: ['Ждёт отправки', 'В очереди'],
+    offline: ['Нет связи', 'Офлайн'],
+    conflict: ['Нужен выбор', 'Сверить'],
+    error: ['Ошибка сохранения', 'Ошибка'],
+    synced: ['Синхронизировано', 'Готово'],
+  }[status]
   return (
     <button
       type="button"
@@ -654,6 +675,9 @@ function DayCard({
   const lunchId = lunchRecipeIdOf(day)
   const lunch = getRecipe(lunchId)
   const salad = getRecipe(day.saladId)
+  const mainGuide = preparationFor(recipe, day.mainSwaps)
+  const saladGuide = preparationFor(salad, day.saladSwaps)
+  const saladTitle = saladGuide?.title ?? salad.title
   const macros = dayMacros(day.recipeId, day.lunchRecipeId, day.saladId, day.mainSwaps, day.saladSwaps, view)
   const cost = recipeCost(recipe, day.mainSwaps) + (lunchId !== day.recipeId ? recipeCost(lunch) * 0.5 : 0) + recipeCost(salad, day.saladSwaps)
   const iron = dayIron(day.recipeId, day.lunchRecipeId, day.saladId, day.mainSwaps, day.saladSwaps, view)
@@ -684,7 +708,7 @@ function DayCard({
             </button>
           )}
           <button type="button" className="mt-1 text-left text-sm text-[var(--ink-soft)]" onClick={() => onOpen({ recipeId: salad.id, dayId: day.id, kind: 'salad' })}>
-            {salad.title.startsWith('Салат') ? salad.title : `Салат: ${salad.title}`}
+            {saladTitle.startsWith('Салат') ? saladTitle : `Салат: ${saladTitle}`}
           </button>
         </div>
         <button
@@ -696,6 +720,7 @@ function DayCard({
         </button>
       </div>
       <div className="mt-3 flex flex-wrap gap-2 text-xs">
+        {(!mainGuide || !saladGuide) && <Badge tone="warn">Проверьте замены в рецепте. В покупках исходный состав.</Badge>}
         <Badge>{recipe.cookTimeMin} мин</Badge>
         {recipe.cookware.map((item) => <Badge key={item}>{cookwareLabel[item]}</Badge>)}
         <Badge>{formatRub(cost)}</Badge>
@@ -856,7 +881,8 @@ function RecipeSheet({
   day,
   kind,
   view,
-  swaps,
+  selection,
+  onRestore,
   ratings,
   allRatings,
   ironFocus,
@@ -873,7 +899,8 @@ function RecipeSheet({
   day?: DaySlot
   kind?: 'main' | 'salad'
   view: PersonView
-  swaps: Record<string, Swap>
+  selection: ReturnType<typeof recipeSelection>
+  onRestore: () => void
   ratings: Partial<Record<RatingPerson, RatingValue>>
   allRatings: PersistedState['ratings']
   ironFocus: boolean
@@ -886,6 +913,7 @@ function RecipeSheet({
   onOpenSalad: (recipeId: string) => void
   onPickSalad: (saladId: string) => void
 }) {
+  const { swaps, preparation } = selection
   const lines = resolveLines(recipe, swaps)
   const batch = recipeMacros(recipe, swaps)
   const portion = view === 'batch' ? 1 : mealFactor(view) * (recipe.type === 'main' ? 1 : 2)
@@ -904,7 +932,6 @@ function RecipeSheet({
       ? calciumConflictsWithIron(pairedMain, recipe, day?.mainSwaps ?? {}, swaps)
       : false
   const ironRich = isHighIronRecipe(recipe, swaps)
-  const tips = lines.filter((line) => line.stepNote || line.customNote)
   const pairing = {
     ironFocus,
     ratings: allRatings,
@@ -919,8 +946,20 @@ function RecipeSheet({
       <div className="mx-auto max-w-2xl px-4 py-4 pb-28">
         <button type="button" onClick={onClose} className="min-h-11 text-sm text-[var(--green)]">Закрыть</button>
         <p className="mt-2 text-sm text-[var(--terracotta)]">{recipe.type === 'main' ? 'Основное блюдо' : 'Салат'} · {proteinLabel[recipe.proteinCategory]}</p>
-        <h2 className="serif mt-1 text-3xl leading-tight">{recipe.title}</h2>
-        {recipe.note && <p className="mt-2 text-sm text-[var(--ink-soft)]">{recipe.note}</p>}
+        <h2 className="serif mt-1 text-3xl leading-tight">{preparation?.title ?? recipe.title}</h2>
+        {preparation?.note && <p className="mt-2 text-sm text-[var(--ink-soft)]">{preparation.note}</p>}
+        {!preparation && (
+          <div role="alert" className="mt-3 rounded-2xl bg-[var(--terracotta-soft)] p-4">
+            {Object.entries(selection.field ? swaps : day?.mainSwaps ?? {}).map(([fromId, swap]) => swap.toId && (
+              <p key={fromId} className="font-semibold">{getIngredient(fromId).name} → {getIngredient(swap.toId).name}</p>
+            ))}
+            Для сохранённой замены нет проверенных шагов. В расчётах использован исходный состав.
+            Шаги и таймеры скрыты до отмены замены.
+            <button type="button" className="mt-2 block min-h-11 font-semibold" onClick={onRestore}>
+              Вернуть исходный состав
+            </button>
+          </div>
+        )}
         <div className="mt-4 grid grid-cols-3 gap-2">
           <ViewChipLight active={view === 'dmitriy'} label="Дмитрий 30%" onClick={() => onView('dmitriy')} />
           <ViewChipLight active={view === 'girlfriend'} label="Девушка 20%" onClick={() => onView('girlfriend')} />
@@ -973,7 +1012,8 @@ function RecipeSheet({
         <ul className="mt-2 grid gap-2">
           {lines.map((line) => {
             const ingredient = getIngredient(line.ingredientId)
-            const canSwap = Boolean(day)
+            const editable = Boolean(selection.field && preparation)
+            const canSwap = substitutionsFor(line.originalId, recipe.id).length > 0
             return (
               <li key={`${line.originalId}-${line.ingredientId}`} className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--paper)] px-3 py-2">
                 <div>
@@ -982,12 +1022,12 @@ function RecipeSheet({
                     {formatAmount(line.ingredientId, line.amount * (view === 'batch' ? 1 : recipe.type === 'main' ? mealFactor(view) : portionSalad(view)))}
                     {line.swapped ? ' · замена' : ''}
                     {line.note ? ` · ${line.note}` : ''}
-                    {line.customNote ? ` · ${line.customNote}` : ''}
+                    {line.customNote ? ` · Заметка: ${line.customNote}` : ''}
                   </p>
                 </div>
-                {canSwap && (
+                {editable && (
                   <button type="button" className="min-h-11 shrink-0 text-sm text-[var(--green)]" onClick={() => onSwapIngredient(line.originalId)}>
-                    Заменить
+                    {canSwap ? 'Заменить' : 'Заметка'}
                   </button>
                 )}
               </li>
@@ -995,30 +1035,32 @@ function RecipeSheet({
           })}
         </ul>
 
-        {tips.length > 0 && (
-          <div className="mt-4 rounded-2xl bg-[var(--green-soft)] px-3 py-3 text-sm">
-            {tips.map((tip) => <p key={tip.originalId}>{tip.customNote || tip.stepNote}</p>)}
-          </div>
+        {preparation && (
+          <>
+            <h3 className="mt-6 font-semibold">Шаги</h3>
+            <ol className="mt-2 grid gap-2">
+              {preparation.steps.map((step, index) => (
+                <li key={step.text} className="rounded-2xl bg-[var(--paper)] px-3 py-3">
+                  <p><span className="font-semibold">{index + 1}. </span>{step.text}</p>
+                  {step.timerMin ? <p className="mt-1 text-sm text-[var(--terracotta)]">Таймер {step.timerMin} мин</p> : null}
+                </li>
+              ))}
+            </ol>
+          </>
         )}
-
-        <h3 className="mt-6 font-semibold">Шаги</h3>
-        <ol className="mt-2 grid gap-2">
-          {recipe.steps.map((step, index) => (
-            <li key={step.text} className="rounded-2xl bg-[var(--paper)] px-3 py-3">
-              <p><span className="font-semibold">{index + 1}. </span>{step.text}</p>
-              {step.timerMin ? <p className="mt-1 text-sm text-[var(--terracotta)]">Таймер {step.timerMin} мин</p> : null}
-            </li>
-          ))}
-        </ol>
 
         <h3 className="mt-6 font-semibold">Оценка на двоих</h3>
         <RatingRow person="Дмитрий" value={ratings.dmitriy} onRate={(value) => onRate('dmitriy', value)} />
         <RatingRow person="Девушка" value={ratings.girlfriend} onRate={(value) => onRate('girlfriend', value)} />
 
-        <button type="button" onClick={onCook} className="mt-6 min-h-12 w-full rounded-full bg-[var(--green)] font-semibold text-white">
-          Режим готовки
-        </button>
-        {kind && day && <p className="mt-2 text-center text-xs text-[var(--ink-soft)]">Замены сохраняются для этого дня и списка покупок.</p>}
+        {preparation && (
+          <button type="button" onClick={onCook} className="mt-6 min-h-12 w-full rounded-full bg-[var(--green)] font-semibold text-white">
+            Режим готовки
+          </button>
+        )}
+        {selection.field && preparation && (
+          <p className="mt-2 text-center text-xs text-[var(--ink-soft)]">Доступны только замены с проверенными шагами. Заметки не меняют состав.</p>
+        )}
       </div>
     </div>
   )
@@ -1090,28 +1132,51 @@ function DishSwapSheet({
   )
 }
 
-function SwapSheet({ ingredientId, onClose, onApply }: { ingredientId: string; onClose: () => void; onApply: (swap: Swap) => void }) {
-  const [note, setNote] = useState('')
-  const options = substitutionsFor(ingredientId)
+function SwapSheet({ recipeId, ingredientId, current, onClose, onApply }: {
+  recipeId: string
+  ingredientId: string
+  current?: Swap
+  onClose: () => void
+  onApply: (swap?: Swap) => void
+}) {
+  const [note, setNote] = useState(current?.customNote ?? '')
+  const options = substitutionsFor(ingredientId, recipeId)
+  function apply(toId?: string) {
+    const swap: Swap = {}
+    if (toId) {
+      const rule = options.find((candidate) => candidate.toId === toId)
+      if (!rule) return
+      swap.toId = rule.toId
+      swap.amountRatio = rule.amountRatio
+    }
+    if (note.trim()) swap.customNote = note.trim()
+    onApply(swap.toId || swap.customNote ? swap : undefined)
+  }
   return (
     <div className="fixed inset-0 z-50 flex items-end bg-black/30" onClick={onClose}>
       <div className="max-h-[80dvh] w-full overflow-y-auto rounded-t-3xl bg-[var(--paper)] p-4" onClick={(event) => event.stopPropagation()}>
-        <p className="serif text-2xl">Заменить {getIngredient(ingredientId).name}</p>
+        <p className="serif text-2xl">{getIngredient(current?.toId ?? ingredientId).name}</p>
         <div className="mt-3 grid gap-2">
-          {options.map((rule) => (
-            <button key={rule.toId} type="button" className="min-h-12 rounded-2xl border border-[var(--line)] px-3 text-left" onClick={() => onApply({ toId: rule.toId, amountRatio: rule.amountRatio })}>
-              <span className="font-medium">{getIngredient(rule.toId).name}</span>
-              {rule.note && <span className="mt-1 block text-sm text-[var(--ink-soft)]">{rule.note}</span>}
+          {options.filter((rule) => rule.toId !== current?.toId).map((rule) => (
+            <button key={rule.toId} type="button" className="min-h-12 rounded-2xl border border-[var(--line)] px-3 text-left" onClick={() => apply(rule.toId)}>
+              {getIngredient(rule.toId).name}
             </button>
           ))}
+          {current?.toId && (
+            <button type="button" className="min-h-12 rounded-2xl border border-[var(--line)] px-3" onClick={() => apply()}>
+              Вернуть исходный продукт
+            </button>
+          )}
+          {!options.length && <p>Для этого продукта пока нет замены с проверенными шагами и таймерами.</p>}
         </div>
         <label className="mt-4 block text-sm">
-          Своя замена
-          <input value={note} onChange={(event) => setNote(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-[var(--line)] bg-white px-3" placeholder="Например, другая зелень из разрешённых" />
+          Заметка к продукту. Состав и шаги останутся прежними.
+          <input value={note} maxLength={300} onChange={(event) => setNote(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-[var(--line)] bg-white px-3" />
         </label>
-        <button type="button" disabled={!note.trim()} className="mt-2 min-h-11 rounded-full bg-[var(--green)] px-4 text-white disabled:opacity-40" onClick={() => onApply({ customNote: note.trim() })}>
-          Сохранить пометку
+        <button type="button" disabled={!note.trim() && !current?.customNote} className="mt-2 min-h-11 rounded-full bg-[var(--green)] px-4 text-white disabled:opacity-40" onClick={() => apply(current?.toId)}>
+          {current?.customNote && !note.trim() ? 'Удалить заметку' : 'Сохранить заметку'}
         </button>
+        <button type="button" className="ml-3 min-h-11 px-3" onClick={onClose}>Закрыть</button>
       </div>
     </div>
   )
@@ -1347,7 +1412,11 @@ function BuyAmountEditor({
         step="any"
         inputMode="decimal"
         value={Number.isFinite(amount) ? amount : 0}
-        onChange={(event) => onChange({ amount: Number(event.target.value), unit })}
+        max={1_000_000}
+        onChange={(event) => {
+          const next = Number(event.target.value)
+          if (Number.isFinite(next) && next >= 0 && next <= 1_000_000) onChange({ amount: next, unit })
+        }}
         className="min-h-11 w-24 rounded-xl border border-[var(--line)] bg-white px-2"
         aria-label={`Своя фасовка для ${getIngredient(ingredientId).name}`}
       />
@@ -1399,13 +1468,14 @@ function FridgeScreen({
   }
 
   function updateAmount(item: Leftover, amount: number, pace: SavePace = 'fast') {
+    if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000) return
     onChange(leftovers.map((row) => (row.ingredientId === item.ingredientId ? { ...row, amount } : row)), pace)
   }
 
   function addProduct() {
     const name = draftName.trim()
-    const amount = Number(draftAmount)
-    if (!name || !Number.isFinite(amount) || amount < 0) return
+    const amount = Number(draftAmount.replace(',', '.'))
+    if (!name || !draftAmount.trim() || !Number.isFinite(amount) || amount < 0 || amount > 1_000_000) return
     const catalog = findIngredientByName(name)
     if (catalog) {
       upsert({ ingredientId: catalog.id, amount, urgent: false })
@@ -1685,62 +1755,5 @@ function BaseScreen({
         })}
       </ul>
     </section>
-  )
-}
-
-function SettingsDrawer({
-  state,
-  onClose,
-  onImport,
-  onReset,
-}: {
-  state: PersistedState
-  onClose: () => void
-  onImport: (state: PersistedState) => void
-  onReset: () => void
-}) {
-  const [error, setError] = useState('')
-  return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/30" onClick={onClose}>
-      <div className="h-full w-full max-w-md overflow-y-auto bg-[var(--paper)] p-4" onClick={(event) => event.stopPropagation()}>
-        <button type="button" onClick={onClose} className="min-h-11 text-[var(--green)]">Закрыть</button>
-        <h2 className="serif mt-2 text-3xl">Настройки</h2>
-        <p className="mt-2 text-sm text-[var(--ink-soft)]">Данные синхронизируются между устройствами и сохраняются в этом браузере. Можно выгрузить копию и загрузить её позже.</p>
-        <button
-          type="button"
-          className="mt-4 min-h-12 w-full rounded-full bg-[var(--green)] text-white"
-          onClick={() => {
-            const blob = new Blob([exportState(state)], { type: 'application/json' })
-            const url = URL.createObjectURL(blob)
-            const link = document.createElement('a')
-            link.href = url
-            link.download = 'menu-na-nedelyu.json'
-            link.click()
-            URL.revokeObjectURL(url)
-          }}
-        >
-          Скачать JSON
-        </button>
-        <label className="mt-3 block min-h-12 rounded-full border border-[var(--line)] px-4 py-3 text-center">
-          Загрузить JSON
-          <input
-            type="file"
-            accept="application/json"
-            className="hidden"
-            onChange={async (event) => {
-              const file = event.target.files?.[0]
-              if (!file) return
-              try {
-                onImport(importState(await file.text()))
-              } catch {
-                setError('Не получилось прочитать файл')
-              }
-            }}
-          />
-        </label>
-        {error && <p className="mt-2 text-sm text-[var(--terracotta)]">{error}</p>}
-        <button type="button" className="mt-6 min-h-11 text-sm text-[var(--terracotta)]" onClick={onReset}>Очистить сохранённое</button>
-      </div>
-    </div>
   )
 }
