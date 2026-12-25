@@ -4,7 +4,6 @@ import { validateState } from './validation'
 
 export const STORAGE_KEY = 'menu-na-nedelyu-v1'
 const KEY = STORAGE_KEY
-const CLIENT_ID_KEY = 'menu-na-nedelyu-client-id'
 
 export type PersistedState = {
   week: WeekPlan | null
@@ -48,14 +47,6 @@ export function parsePersistedState(raw: unknown): PersistedState {
   return validateState(raw, defaultState)
 }
 
-export function hasSavedLocalState(): boolean {
-  try {
-    return Boolean(localStorage.getItem(KEY))
-  } catch {
-    return false
-  }
-}
-
 export function loadState(): PersistedState {
   const raw = localStorage.getItem(KEY)
   return raw === null ? defaultState : importState(raw)
@@ -63,18 +54,6 @@ export function loadState(): PersistedState {
 
 export function saveState(state: PersistedState) {
   localStorage.setItem(KEY, JSON.stringify(parsePersistedState(state)))
-}
-
-export function getClientId(): string {
-  try {
-    const existing = localStorage.getItem(CLIENT_ID_KEY)
-    if (existing) return existing
-    const next = crypto.randomUUID()
-    localStorage.setItem(CLIENT_ID_KEY, next)
-    return next
-  } catch {
-    return `local-${Date.now()}`
-  }
 }
 
 export function exportState(state: PersistedState): string {

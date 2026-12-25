@@ -6,7 +6,7 @@ import { preparationFor, recipeSelection, substitutions, substitutionsFor } from
 import { resolveLines } from '../src/lib/nutrition'
 import { assignDaySalad, assignRecipe } from '../src/lib/generator'
 import { buildShoppingList } from '../src/lib/shopping'
-import { recipeDeduction } from '../src/lib/cooked'
+import { recipeDeduction, toggleDayCooked } from '../src/lib/cooked'
 
 test('a historical squid-to-turkey swap cannot expose squid steps or its timer', () => {
   const dish = getRecipe('squid-wok')
@@ -99,4 +99,18 @@ test('reselecting a salad is a no-op, changing a dish clears only its stale swap
   const dinner = assignRecipe(week, day.id, 'beef-mushrooms', {}, [], true).days[2]
   assert.notEqual(dinner.saladId, day.saladId)
   assert.deepEqual(dinner.saladSwaps, {})
+})
+
+test('unresolved legacy swaps cannot deduct original ingredients but a prior deduction can be undone', () => {
+  const week = buildLeftoverWeek()
+  const day = week.days[0]
+  day.recipeId = 'squid-wok'
+  day.mainSwaps = { squid: { toId: 'turkey-fillet', amountRatio: 0.75 } }
+  const stock = [{ ingredientId: 'squid', amount: 500, urgent: false }]
+  assert.deepEqual(toggleDayCooked(week, stock, day.id, 'main'), { week, leftovers: stock })
+  day.mainCooked = true
+  day.mainDeduction = { 'turkey-fillet': 200 }
+  const undone = toggleDayCooked(week, stock, day.id, 'main')
+  assert.equal(undone.week.days[0].mainCooked, false)
+  assert.equal(undone.leftovers.find(item => item.ingredientId === 'turkey-fillet')?.amount, 200)
 })

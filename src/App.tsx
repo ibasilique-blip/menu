@@ -720,7 +720,7 @@ function DayCard({
         </button>
       </div>
       <div className="mt-3 flex flex-wrap gap-2 text-xs">
-        {(!mainGuide || !saladGuide) && <Badge tone="warn">Проверьте замены в рецепте. В покупках исходный состав.</Badge>}
+        {(!mainGuide || !saladGuide) && <Badge tone="warn">Проверьте замены в рецепте. В покупках исходный состав. Для списания откройте рецепт и верните исходный состав.</Badge>}
         <Badge>{recipe.cookTimeMin} мин</Badge>
         {recipe.cookware.map((item) => <Badge key={item}>{cookwareLabel[item]}</Badge>)}
         <Badge>{formatRub(cost)}</Badge>
@@ -728,7 +728,7 @@ function DayCard({
         {day.mainCooked && <Badge tone="green">Блюдо приготовлено</Badge>}
         {day.saladCooked && <Badge tone="green">Салат приготовлен</Badge>}
         {vitaminC && <Badge tone="green">+ Витамин С</Badge>}
-        {calciumClash && <Badge tone="warn">Брынза рядом с железом</Badge>}
+        {calciumClash && <Badge tone="warn">Сыр рядом с железом</Badge>}
         {day.busy && recipe.cookTimeMin > 25 && <Badge tone="warn">Дольше 25 мин</Badge>}
       </div>
       <p className="mt-3 text-sm">{formatMacros(macros)}</p>
@@ -744,16 +744,18 @@ function DayCard({
         <button
           type="button"
           onClick={() => onToggleCooked(day.id, 'main')}
+          disabled={!mainGuide && !day.mainCooked}
           aria-pressed={Boolean(day.mainCooked)}
-          className={`min-h-11 rounded-full border px-3 text-sm ${day.mainCooked ? 'border-[var(--green)] bg-[var(--green-soft)]' : 'border-[var(--line)] bg-[var(--paper)]'}`}
+          className={`min-h-11 rounded-full border px-3 text-sm disabled:opacity-50 ${day.mainCooked ? 'border-[var(--green)] bg-[var(--green-soft)]' : 'border-[var(--line)] bg-[var(--paper)]'}`}
         >
           {day.mainCooked ? 'Блюдо приготовлено' : 'Приготовлено: блюдо'}
         </button>
         <button
           type="button"
           onClick={() => onToggleCooked(day.id, 'salad')}
+          disabled={!saladGuide && !day.saladCooked}
           aria-pressed={Boolean(day.saladCooked)}
-          className={`min-h-11 rounded-full border px-3 text-sm ${day.saladCooked ? 'border-[var(--green)] bg-[var(--green-soft)]' : 'border-[var(--line)] bg-[var(--paper)]'}`}
+          className={`min-h-11 rounded-full border px-3 text-sm disabled:opacity-50 ${day.saladCooked ? 'border-[var(--green)] bg-[var(--green-soft)]' : 'border-[var(--line)] bg-[var(--paper)]'}`}
         >
           {day.saladCooked ? 'Салат приготовлен' : 'Приготовлено: салат'}
         </button>
@@ -969,7 +971,7 @@ function RecipeSheet({
         <p className="mt-1 text-sm">Железо: {formatIron(iron)}</p>
         <div className="mt-2 flex flex-wrap gap-2 text-xs">
           {vitaminC && <Badge tone="green">+ Витамин С</Badge>}
-          {calciumClash && <Badge tone="warn">Брынза рядом с железом</Badge>}
+          {calciumClash && <Badge tone="warn">Сыр рядом с железом</Badge>}
         </div>
         {ironRich && (
           <p className="mt-2 text-sm text-[var(--ink-soft)]">
