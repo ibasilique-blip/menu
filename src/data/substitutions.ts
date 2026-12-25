@@ -1,4 +1,4 @@
-import type { Substitution } from './types'
+import type { DaySlot, Recipe, Substitution, Swap } from './types'
 
 const fishIds = ['hake', 'pollock', 'redfish', 'cod', 'tilapia', 'pink-salmon', 'chum', 'pike-perch']
 
@@ -26,6 +26,7 @@ function pair(fromId: string, toId: string, amountRatio: number, note?: string, 
   ]
 }
 
+// Legacy catalogue used to recognise saved swaps. A pair alone never enables cooking.
 export const substitutions: Substitution[] = [
   ...fishSwaps(),
   ...pair('chicken-breast', 'turkey-fillet', 1, 'Готовится так же: время и способ можно не менять.'),
@@ -77,11 +78,94 @@ export const substitutions: Substitution[] = [
   { fromId: 'hake', toId: 'pollock', amountRatio: 1, note: 'Минтай чуть суше хека, не передерживайте на огне.' },
 ]
 
-export function substitutionsFor(ingredientId: string): Substitution[] {
-  const seen = new Set<string>()
-  return substitutions.filter((rule) => {
-    if (rule.fromId !== ingredientId || seen.has(rule.toId)) return false
-    seen.add(rule.toId)
-    return true
-  })
+// Only exact, reviewed recipe variants are selectable. Keep the full preparation
+// here, including any timer, instead of adjusting a total or rewriting prose.
+type Preparation = Pick<Recipe, 'title' | 'steps' | 'cookTimeMin' | 'note'>
+type Variant = Substitution & { preparation: Preparation }
+
+const feta = (preparation: Preparation): Variant => ({
+  fromId: 'bryndza', toId: 'feta', amountRatio: 1, preparation,
+})
+
+const variants = new Map<string, Variant>([
+  ['salad-spinach-beet', feta({
+    title: 'Шпинат со свёклой, сладким перцем и фетой',
+    note: 'Нужна заранее отваренная свёкла.',
+    cookTimeMin: 10,
+    steps: [
+      { text: 'Отваренную свёклу натрите крупно или нарежьте кубиком.' },
+      { text: 'Перец нарежьте соломкой, фету раскрошите. Смешайте со шпинатом, заправьте маслом и бальзамиком.' },
+    ],
+  })],
+  ['salad-spinach-warm', feta({
+    title: 'Тёплый салат с мороженым шпинатом, сладким перцем, помидорами и фетой',
+    cookTimeMin: 12,
+    steps: [
+      { text: 'На сковороде прогрейте масло с чесноком, выложите мороженый шпинат и прогрейте, пока не уйдёт лишняя влага.', timerMin: 6 },
+      { text: 'Добавьте нарезанный перец и помидоры, прогрейте ещё пару минут. Снимите с огня и посыпьте фетой.', timerMin: 3 },
+    ],
+  })],
+  ['salad-shopska', feta({
+    title: 'Шопский салат с фетой',
+    note: 'Помидоры, огурцы, сладкий перец, фета и укроп.',
+    cookTimeMin: 10,
+    steps: [
+      { text: 'Нарежьте помидоры, огурцы и перец крупным кубиком.' },
+      { text: 'Заправьте оливковым маслом, посолите, посыпьте укропом и раскрошенной фетой.' },
+    ],
+  })],
+  ['salad-avocado-apple', feta({
+    title: 'Свежий салат с авокадо, огурцом, яблоком и фетой',
+    cookTimeMin: 8,
+    steps: [
+      { text: 'Нарежьте авокадо, огурец и яблоко. Смешайте со шпинатом.' },
+      { text: 'Заправьте маслом и лаймом, посолите и добавьте фету.' },
+    ],
+  })],
+  ['salad-beet-bryndza', feta({
+    title: 'Свёкла с фетой, яблоком, укропом и зернистой горчицей',
+    cookTimeMin: 10,
+    steps: [
+      { text: 'Варёную свёклу и яблоко нарежьте кубиком.' },
+      { text: 'Смешайте зернистую горчицу, яблочный уксус и оливковое масло. Заправьте салат, посолите, добавьте укроп и фету.' },
+    ],
+  })],
+])
+
+export function substitutionsFor(ingredientId: string, recipeId: string): Substitution[] {
+  const variant = variants.get(recipeId)
+  return variant?.fromId === ingredientId ? [variant] : []
+}
+
+// No ingredient change: undefined. Unreviewed change or combination: null.
+// Never partially apply a set of swaps whose combined steps have not been reviewed.
+export function reviewedVariant(recipe: Recipe, swaps: Record<string, Swap>): Variant | null | undefined {
+  let selected: Variant | undefined
+  for (const [fromId, swap] of Object.entries(swaps)) {
+    if (!swap.toId) continue
+    const variant = variants.get(recipe.id)
+    if (selected || !variant || variant.fromId !== fromId || variant.toId !== swap.toId ||
+        (swap.amountRatio !== undefined && swap.amountRatio !== variant.amountRatio) ||
+        !recipe.ingredients.some((line) => line.ingredientId === fromId)) return null
+    selected = variant
+  }
+  return selected
+}
+
+export function preparationFor(recipe: Recipe, swaps: Record<string, Swap>): Preparation | null {
+  const variant = reviewedVariant(recipe, swaps)
+  return variant === null ? null : variant?.preparation ?? recipe
+}
+
+// A salad preview or a separate soup must never read/write another dish's swaps.
+// Older clients could save a soup swap under dinner. Lock both until reviewed.
+export function recipeSelection(recipe: Recipe, day?: DaySlot) {
+  const field = day?.recipeId === recipe.id ? 'mainSwaps' : day?.saladId === recipe.id ? 'saladSwaps' : undefined
+  const swaps = field && day ? day[field] : {}
+  const ambiguousLunch = day?.lunchRecipeId === recipe.id && !field && Object.values(day.mainSwaps).some((s) => s.toId)
+  return {
+    field,
+    swaps,
+    preparation: ambiguousLunch ? null : preparationFor(recipe, swaps),
+  } as const
 }

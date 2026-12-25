@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --import ./scripts/register-tests.mjs --test tests/*.test.ts",
     "build": "node scripts/validate-culinary.mjs && tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview"

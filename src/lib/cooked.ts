@@ -5,7 +5,6 @@ import { resolveLines, roundAmount } from './nutrition'
 export function recipeDeduction(recipe: Recipe, swaps: Record<string, Swap> = {}): DeductionSnapshot {
   const snapshot: DeductionSnapshot = {}
   for (const line of resolveLines(recipe, swaps)) {
-    if (line.customNote && !line.swapped) continue
     snapshot[line.ingredientId] = roundAmount((snapshot[line.ingredientId] ?? 0) + line.amount, line.ingredientId)
   }
   return snapshot
