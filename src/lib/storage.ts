@@ -39,12 +39,21 @@ function applyLeftoverPreset(state: PersistedState): PersistedState {
     week: buildLeftoverWeek(state.ratings, state.ironFocus),
     leftovers: LEFTOVER_PANTRY,
     checkedShopping: [],
+    buyOverrides: {},
     presetVersion: LEFTOVER_PRESET_VERSION,
   }
 }
 
 export function parsePersistedState(raw: unknown): PersistedState {
   return validateState(raw, defaultState)
+}
+
+// Only for revision zero and explicit legacy previews. Keep the source for
+// download when a warning is returned. Queue writes and backups stay strict.
+export function parseLegacyState(raw: unknown) {
+  const warnings: string[] = []
+  const state = validateState(raw, defaultState, warnings)
+  return { state, warnings }
 }
 
 export function loadState(): PersistedState {
@@ -60,19 +69,33 @@ export function exportState(state: PersistedState): string {
   return JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), ...state }, null, 2)
 }
 
+export function downloadRaw(raw: string, filename: string) {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([raw], { type: 'application/json' }))
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
+
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024
 
-export function importState(raw: string): PersistedState {
+function readJson(raw: string): unknown {
   if (raw.length > MAX_IMPORT_BYTES || new Blob([raw]).size > MAX_IMPORT_BYTES) {
     throw new Error('Сохранение слишком большое. Максимальный размер файла — 2 МБ.')
   }
-  let parsed: unknown
   try {
-    parsed = JSON.parse(raw)
+    return JSON.parse(raw)
   } catch {
     throw new Error('Неверный формат JSON. Выберите файл сохранения меню.')
   }
-  return parsePersistedState(parsed)
+}
+
+export function importState(raw: string): PersistedState {
+  return parsePersistedState(readJson(raw))
+}
+
+export function previewImport(raw: string) {
+  return parseLegacyState(readJson(raw))
 }
 
 export function leftoverPresetState(state: PersistedState): PersistedState {

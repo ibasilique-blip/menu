@@ -1,15 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { finishLegacy, inspectLegacy, type LegacyReview } from './lib/legacy'
-import { STORAGE_KEY, type PersistedState } from './lib/storage'
+import { downloadRaw, STORAGE_KEY, type PersistedState } from './lib/storage'
 import type { SyncQueue } from './lib/syncQueue'
-
-function download(raw: string) {
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(new Blob([raw], { type: 'application/json' }))
-  link.download = 'menu-before-login.json'
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
-}
 
 function Review({ review, queue, close }: {
   review: LegacyReview
@@ -46,12 +38,16 @@ function Review({ review, queue, close }: {
         <button type="button" disabled={busy} className="min-h-11 text-[var(--green)]" onClick={() => close(false)}>Закрыть</button>
       </div>
       <p>Старая копия останется в этом браузере. Дата последней синхронизации неизвестна.</p>
-      <dl className="max-h-[32dvh] overflow-auto text-sm">
+      {review.error && <p role="alert" className="break-words">Не удалось сравнить меню. {review.error} Вы можете скачать исходный файл.</p>}
+      {review.warnings.length > 0 && <div role="alert" className="grid max-h-[24dvh] gap-2 overflow-auto text-sm">
+        {review.warnings.map(warning => <p key={warning}>{warning}</p>)}
+      </div>}
+      {review.changes.length > 0 && <dl className="max-h-[32dvh] overflow-auto text-sm">
         {review.changes.map(({ label, local, remote }, i) => <div className="break-words border-b border-[var(--line)] py-2" key={i}>
           <dt className="font-semibold">{label}</dt>
           <dd>До входа — {local}</dd><dd>В общем меню — {remote}</dd>
         </div>)}
-      </dl>
+      </dl>}
       {review.additions.length > 0 && <fieldset disabled={busy}>
         <legend>Какие покупки отметить в общем списке?</legend>
         {review.additions.map(({ ingredientId, name }) =>
@@ -66,8 +62,8 @@ function Review({ review, queue, close }: {
       {error && <p role="alert">{error}</p>}
       <button type="button" className="min-h-12 rounded-full border border-[var(--line)]" disabled={busy}
         onClick={() => void finish([])}>Оставить общее меню без изменений</button>
-      <p className="text-sm text-[var(--ink-soft)]">Для переноса всей копии скачайте файл и откройте его в настройках через «Загрузить JSON».</p>
-      <button type="button" className="min-h-11 text-[var(--green)]" onClick={() => download(review.raw)}>Скачать старую копию</button>
+      {!review.error && <p className="text-sm text-[var(--ink-soft)]">Чтобы перенести меню, скачайте исходный файл и откройте его в настройках через «Загрузить JSON».</p>}
+      <button type="button" className="min-h-11 text-[var(--green)]" onClick={() => downloadRaw(review.raw, 'menu-before-login.json')}>Скачать старую копию</button>
     </div>
   </dialog>
 }
@@ -85,7 +81,7 @@ export default function LegacyNotice({ state, queue, ready }: {
     function refresh(event?: StorageEvent) {
       if (event?.key && event.key !== STORAGE_KEY && !event.key.startsWith(queue.key + ':')) return
       const seq = ++request
-      void inspectLegacy(queue, localStorage).then(value => {
+      void inspectLegacy(queue, localStorage, { includeUnreadable: true }).then(value => {
         if (seq === request) setNotice(value)
       })
     }
@@ -99,7 +95,11 @@ export default function LegacyNotice({ state, queue, ready }: {
   }
   if (!ready || !notice || notice.key !== queue.key || notice.shared !== state) return null
   return <aside className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--green-soft)] px-4 py-2 text-sm">
-    <p>В этом браузере осталась другая версия меню.</p>
-    <button type="button" className="min-h-11 font-semibold text-[var(--green)]" onClick={() => setReview(notice)}>Сравнить</button>
+    <p>{notice.error ? 'Не удалось прочитать старую копию меню в этом браузере.'
+      : notice.warnings.length ? 'В старой копии остались замены или заметки для прежних блюд.'
+        : 'В этом браузере осталась другая версия меню.'}</p>
+    <button type="button" className="min-h-11 font-semibold text-[var(--green)]" onClick={() => setReview(notice)}>
+      {notice.error || !notice.changes.length ? 'Подробнее' : 'Сравнить'}
+    </button>
   </aside>
 }

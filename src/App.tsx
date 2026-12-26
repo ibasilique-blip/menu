@@ -65,7 +65,7 @@ import {
   toggleCheckedShopping,
   type ShoppingLine,
 } from './lib/shopping'
-import { leftoverPresetState, type PersistedState } from './lib/storage'
+import { downloadRaw, type PersistedState } from './lib/storage'
 import LegacyNotice from './LegacyNotice'
 import Household, { type Account } from './Household'
 import { MenuSettings, ConflictDialog } from './MenuSettings'
@@ -101,6 +101,8 @@ function Menu({ account }: { account: Account }) {
   const [open, setOpen] = useState<OpenRecipe | null>(null)
   const [cook, setCook] = useState<string | null>(null)
   const [openAccess, setOpenAccess] = useState(false)
+  const [showTransfer, setShowTransfer] = useState(true)
+  const transfer = queue.transferCopy
   const [settings, setSettings] = useState(() => !!localStorage.getItem(account.storageKey + ':restore'))
   const [swapTarget, setSwapTarget] = useState<{ ingredientId: string } | null>(null)
   const [dishSwap, setDishSwap] = useState<{ dayId: string; offset: number } | null>(null)
@@ -127,6 +129,8 @@ function Menu({ account }: { account: Account }) {
   }
 
   function assemble(nextLeftovers = state.leftovers) {
+    if ((state.checkedShopping.length || Object.keys(state.buyOverrides).length) &&
+      !window.confirm('Собрать новую неделю? Старые отметки покупок и фасовки будут сброшены для обоих участников.')) return false
     const nextCount = state.assembleCount + 1
     const plan = generateWeek({
       leftovers: nextLeftovers,
@@ -138,8 +142,9 @@ function Menu({ account }: { account: Account }) {
       ironFocus: state.ironFocus,
       seed: 2200 + nextCount * 17,
     })
-    if (!patch({ week: plan, checkedShopping: [], assembleCount: nextCount })) return
+    if (!patch({ week: plan, checkedShopping: [], buyOverrides: {}, assembleCount: nextCount })) return false
     setToast('Неделя пересобрана: ужины без супов, салаты подобраны')
+    return true
   }
 
   const activeRecipe = open ? getRecipe(open.recipeId) : null
@@ -162,7 +167,9 @@ function Menu({ account }: { account: Account }) {
       <h1 className="serif text-3xl">Меню на неделю</h1>
       <p role="status">{message || 'Загружаем общее меню…'}</p>
       {syncStatus !== 'syncing' && <>
-        <p>Для первой загрузки нужна сеть. Сохранённые данные остаются на месте.</p>
+        <p>{syncStatus === 'error'
+          ? 'Общее меню не загружено. Данные не изменены. Проверьте сохранение перед повторной загрузкой.'
+          : 'Для первой загрузки нужна сеть. Сохранённые данные остаются на месте.'}</p>
         <button className="min-h-12 rounded-full bg-[var(--green)] text-white" onClick={() => void queue.refresh()}>Повторить</button>
       </>}
       {conflicts.length > 0 && <ConflictDialog conflicts={conflicts} message={message} onResolve={queue.resolve} />}
@@ -204,6 +211,15 @@ function Menu({ account }: { account: Account }) {
             <strong>Сохраните резервный ключ</strong> · Он вернёт доступ, если вы выйдете на обоих телефонах.
           </button>
         )}
+        {showTransfer && !!transfer?.warnings.length && <aside role="status" className="mb-4 rounded-2xl bg-[var(--green-soft)] px-4 py-3 text-sm">
+          <strong>Часть старых замен и заметок не подходит к текущим блюдам.</strong>
+          <p>Исходное меню сохранено в настройках этого устройства.</p>
+          <details><summary className="cursor-pointer py-2">Что изменилось</summary>
+            {transfer.warnings.map((warning, i) => <p key={i}>{warning}</p>)}
+          </details>
+          <button type="button" className="min-h-11 font-semibold text-[var(--green)]" onClick={() => downloadRaw(transfer.raw, 'menu-original.json')}>Скачать оригинал</button>
+          <button type="button" className="ml-4 min-h-11" onClick={() => setShowTransfer(false)}>Скрыть</button>
+        </aside>}
         <LegacyNotice state={state} queue={queue} ready={syncStatus === 'synced'} />
         {tab === 'menu' && (
           <MenuScreen
@@ -253,10 +269,6 @@ function Menu({ account }: { account: Account }) {
               const next = toggleDayCooked(week, state.leftovers, dayId, kind)
               patch({ week: next.week, leftovers: next.leftovers })
             }}
-            onLoadLeftoverWeek={() => {
-              if (!queue.edit(leftoverPresetState, { backup: true })) return
-              setToast('Меню 22–28 дек загружено, остатки учтены')
-            }}
             onOpenShop={() => setTab('shop')}
             shopping={shopping}
             onOpen={(recipe) => setOpen(recipe)}
@@ -301,8 +313,7 @@ function Menu({ account }: { account: Account }) {
             leftovers={state.leftovers}
             onChange={(leftovers, pace) => patch({ leftovers }, pace)}
             onRebuild={() => {
-              assemble(state.leftovers)
-              setTab('menu')
+              if (assemble(state.leftovers)) setTab('menu')
             }}
             onOpen={(recipeId) => setOpen({ recipeId })}
           />
@@ -533,7 +544,6 @@ function MenuScreen({
   onSwapDay,
   onPickSalad,
   onToggleCooked,
-  onLoadLeftoverWeek,
   onOpenShop,
   shopping,
   onOpen,
@@ -549,7 +559,6 @@ function MenuScreen({
   onSwapDay: (dayId: string) => void
   onPickSalad: (dayId: string, saladId: string) => void
   onToggleCooked: (dayId: string, kind: 'main' | 'salad') => void
-  onLoadLeftoverWeek: () => void
   onOpenShop: () => void
   shopping: ShoppingLine[]
   onOpen: (recipe: OpenRecipe) => void
@@ -600,9 +609,6 @@ function MenuScreen({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={onLoadLeftoverWeek} className="min-h-11 rounded-full bg-[var(--green)] px-4 font-semibold text-white">
-          Меню 22–28 дек (из остатков)
-        </button>
         <button type="button" onClick={onAssemble} className="min-h-11 rounded-full bg-[var(--terracotta)] px-4 font-semibold text-white" title="Пересобрать 7 ужинов и обедов с учётом остатков, бюджета, оценок и запрета супов на ужин">
           Собрать меню
         </button>

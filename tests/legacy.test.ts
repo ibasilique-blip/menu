@@ -52,6 +52,43 @@ test('legacy check only reads after successful sync and ignores invalid or ident
   assert.equal(server.writes, 0)
 })
 
+test('a stale swap still prompts review when everything else matches, leaving the original available', async t => {
+  const { disk, queue, items, server } = setup(t)
+  server.state.week!.days[2].lunchRecipeId = 'turkey-ptitim-soup'
+  await queue.refresh()
+  const prior = structuredClone(server.state)
+  prior.week!.days[2].mainSwaps.pollock = { toId: 'cod', amountRatio: 1 }
+  const raw = JSON.stringify(prior)
+  items.set(STORAGE_KEY, raw)
+  const review = await inspectLegacy(queue, disk)
+  assert.ok(review)
+  assert.deepEqual(review.changes, [])
+  assert.match(review.warnings[0], /День 3.*Минтай/)
+  assert.equal(review.raw, raw)
+  await finishLegacy(review, [], queue, disk)
+  assert.equal(await inspectLegacy(queue, disk), null)
+  assert.equal(items.get(STORAGE_KEY), raw)
+  assert.equal(server.writes, 0)
+})
+
+test('unreadable browser copies are downloadable without allowing a transfer or blocking the menu', async t => {
+  const { disk, queue, items, server } = setup(t)
+  await queue.refresh()
+  for (const raw of ['{broken', '{}', '']) {
+    items.set(STORAGE_KEY, raw)
+    const review = await inspectLegacy(queue, disk, { includeUnreadable: true })
+    assert.ok(review?.error)
+    assert.equal(review.raw, raw)
+    assert.deepEqual(review.additions, [])
+    await assert.rejects(finishLegacy(review, ['potato'], queue, disk))
+    await finishLegacy(review, [], queue, disk)
+    assert.equal(await inspectLegacy(queue, disk, { includeUnreadable: true }), null)
+    assert.equal(items.get(STORAGE_KEY), raw)
+  }
+  assert.equal(server.writes, 0)
+  assert.equal(queue.get().status, 'synced')
+})
+
 test('only selected missing marks for current shopping lines are added, leaving the original file untouched', async t => {
   const { disk, queue, items, server, prior, shared } = setup(t)
   await queue.refresh()

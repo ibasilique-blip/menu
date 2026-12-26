@@ -12,7 +12,7 @@ begin
   if not exists (
     select 1 from public.menu_app_state s join menu_private.pre_auth_backup b on b.household_id = s.id
     where s.id = 'default' and s.state = b.state and s.revision = 0 and b.revision = 0
-      and s.state = '{"week":null,"leftovers":[],"checkedShopping":[],"budgetCap":5000}'::jsonb
+      and s.state = '{"week":null,"leftovers":[],"checkedShopping":[],"budgetCap":5000,"_sync":{"clientId":"old","revision":7}}'::jsonb
       and s.updated_at = b.updated_at and s.updated_at = '2026-12-01 00:00:00+00'::timestamptz
   ) then raise exception 'Migration did not preserve the original row'; end if;
 
@@ -35,7 +35,8 @@ begin
     if exists (
       select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
       where c.relkind = 'r' and (n.nspname = 'menu_private' or c.oid = 'public.menu_app_state'::regclass)
-        and has_table_privilege(client, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+        and (has_table_privilege(client, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+          or has_any_column_privilege(client, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES'))
     ) then raise exception 'Direct table access left for %', client; end if;
   end loop;
 end $$;

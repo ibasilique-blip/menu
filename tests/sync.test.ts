@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { test, type TestContext } from 'node:test'
+import { reconcile } from '../src/lib/reconcile'
 import { defaultState, parsePersistedState, type PersistedState } from '../src/lib/storage'
 import { SyncQueue, type Transport } from '../src/lib/syncQueue'
 
@@ -375,4 +376,149 @@ test('a legacy row is normalized on the first change without overwriting it on i
   await q.refresh()
   assert.deepEqual(server.writes[1].item, { id: 'tomato', checked: true })
   assert.deepEqual(server.state.checkedShopping, ['potato', 'tomato'])
+})
+
+function rebuild(prev: PersistedState): PersistedState {
+  return {
+    ...prev, week: { ...prev.week!, generatedAt: '2027-01-03T00:00:00.000Z' },
+    assembleCount: prev.assembleCount + 1, checkedShopping: [], buyOverrides: {},
+  }
+}
+
+for (const first of ['rebuild', 'mark']) {
+  for (const keep of ['new', 'old']) {
+    test(`offline tomato check and a new week require review (${first} first, keep ${keep})`, async t => {
+      const server = new Server()
+      const a = phone(t, server), b = phone(t, server)
+      await Promise.all([a.refresh(), b.refresh()])
+      a.edit(marked('tomato'))
+      b.edit(rebuild)
+      const [early, late] = first === 'rebuild' ? [b, a] : [a, b]
+      await early.refresh()
+      await late.refresh()
+      assert.equal(late.get().status, 'conflict')
+      assert.equal(server.writes.length, 1)
+      const rows = late.get().conflicts
+      assert.ok(rows.some(row => row.label === 'Номер сборки'))
+      const tomato = rows.find(row => row.label === 'Покупки · Помидоры')
+      assert.equal(tomato?.[late === a ? 'local' : 'remote'], 'Куплено')
+
+      const selected = keep === 'new' ? b : a
+      late.resolve(late === selected ? 'local' : 'remote')
+      await late.refresh()
+      await early.refresh()
+      assert.equal(server.state.assembleCount, keep === 'new' ? 1 : 0)
+      assert.deepEqual(server.state.checkedShopping, keep === 'new' ? [] : ['tomato'])
+      for (const q of [a, b]) {
+        assert.equal(q.get().status, 'synced')
+        assert.deepEqual(q.get().state, server.state)
+      }
+    })
+  }
+}
+
+test('an override alone can conflict with a rebuild and each week keeps its own purchases', () => {
+  const base = parsePersistedState(defaultState)
+  base.checkedShopping = ['potato']
+  base.buyOverrides.potato = { amount: 250, unit: 'г' }
+  const old = parsePersistedState(base)
+  old.buyOverrides.tomato = { amount: 500, unit: 'г' }
+  old.budgetCap = 4500
+  const fresh = marked('daikon')(rebuild(base))
+  fresh.buyOverrides.daikon = { amount: 200, unit: 'г' }
+  fresh.ratings = { 'squid-wok': { dmitriy: 'love' } }
+
+  for (const [local, remote] of [[old, fresh], [fresh, old]]) {
+    const { conflicts, shoppingConflict } = reconcile(base, local, remote)
+    assert.equal(shoppingConflict, true)
+    assert.ok(conflicts.some(row => row.label === 'Фасовка · Помидоры'))
+    assert.ok(conflicts.some(row => row.label === 'Покупки · Дайкон'))
+    assert.ok(conflicts.some(row => row.label === 'Фасовка · Картофель'))
+    for (const choice of ['local', 'remote'] as const) {
+      const { state } = reconcile(base, local, remote, choice)
+      const selected = choice === 'local' ? local : remote
+      assert.deepEqual(state, { ...selected, ratings: fresh.ratings, budgetCap: old.budgetCap })
+    }
+  }
+})
+
+test('a salad swap changes tomato demand but unrelated purchases still merge', () => {
+  const base = parsePersistedState(defaultState)
+  const local = { ...base, checkedShopping: ['tomato', 'potato'] }
+  const remote = parsePersistedState(base)
+  remote.week!.days[0].saladId = 'salad-iron-spinach'
+  remote.buyOverrides.daikon = { amount: 200, unit: 'г' }
+  const { conflicts } = reconcile(base, local, remote)
+  assert.ok(conflicts.some(row => row.label === 'Покупки · Помидоры'))
+  assert.ok(conflicts.some(row => row.label === 'День 1 · Салат'))
+  assert.equal(conflicts.length, 2)
+  for (const choice of ['local', 'remote'] as const) {
+    const { state } = reconcile(base, local, remote, choice)
+    assert.deepEqual(state.week, choice === 'local' ? local.week : remote.week)
+    assert.deepEqual(state.checkedShopping, choice === 'local' ? ['tomato', 'potato'] : ['potato'])
+    assert.deepEqual(state.buyOverrides, remote.buyOverrides)
+  }
+  const unaffected = reconcile(base, marked('potato')(base), remote)
+  assert.deepEqual(unaffected.conflicts, [])
+  assert.deepEqual(unaffected.state, marked('potato')(remote))
+})
+
+test('acknowledged marks need no review and do not undo a new shopping list', () => {
+  const base = marked('tomato')(parsePersistedState(defaultState))
+  base.buyOverrides.tomato = { amount: 500, unit: 'г' }
+  const local = { ...base, budgetCap: 4500 }
+  const fresh = marked('daikon')(rebuild(base))
+  for (const [left, right] of [[local, fresh], [fresh, local]]) {
+    const { state, conflicts } = reconcile(base, left, right)
+    assert.deepEqual(conflicts, [])
+    assert.deepEqual(state, { ...fresh, budgetCap: 4500 })
+  }
+})
+
+test('a purchase made on a shared new week survives even if the old week had the same check', () => {
+  const base = marked('tomato')(parsePersistedState(defaultState))
+  const local = marked('tomato')(rebuild(base))
+  const remote = marked('daikon')(rebuild(base))
+  const { state, conflicts } = reconcile(base, local, remote)
+  assert.deepEqual(conflicts, [])
+  assert.deepEqual(state.checkedShopping, ['daikon', 'tomato'])
+})
+
+test('a duplicate receipt after a rebuild confirms the old purchase without checking the new week', async t => {
+  const disk = new Disk(), server = new Server()
+  const q = phone(t, {
+    read: () => server.read(),
+    async write(op) {
+      await server.write(op)
+      throw new Error('Нет подтверждения')
+    },
+  }, disk)
+  await q.refresh()
+  q.edit(marked('tomato'))
+  await q.refresh()
+  q.stop()
+  assert.equal(q.get().pending, true)
+  assert.deepEqual(server.state.checkedShopping, ['tomato'])
+
+  server.state = marked('daikon')(rebuild(server.state))
+  server.revision++
+  const reopened = phone(t, server, disk)
+  await reopened.refresh()
+  assert.equal(reopened.get().status, 'synced')
+  assert.deepEqual(reopened.get().state, server.state)
+  assert.deepEqual(server.state.checkedShopping, ['daikon'])
+  assert.deepEqual(server.writes.map(op => op.id), [server.writes[0].id, server.writes[0].id])
+})
+
+test('both build counter and generation time identify a week independently', () => {
+  const base = parsePersistedState(defaultState)
+  const local = marked('tomato')(base)
+  const dated = parsePersistedState(base)
+  dated.week!.generatedAt = new Date(Date.parse(base.week!.generatedAt) + 1).toISOString()
+  const counted = { ...base, assembleCount: base.assembleCount + 1 }
+  for (const remote of [dated, counted]) {
+    const { conflicts, shoppingConflict } = reconcile(base, local, remote)
+    assert.equal(shoppingConflict, true)
+    assert.ok(conflicts.some(row => row.label === (remote === dated ? 'Создано' : 'Номер сборки')))
+  }
 })

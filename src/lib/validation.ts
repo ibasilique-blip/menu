@@ -1,5 +1,5 @@
 import { ingredientById } from '../data/ingredients'
-import { isSoupRecipe, recipeById } from '../data/salads'
+import { isSoupRecipe, recipeById, recipes } from '../data/salads'
 import { substitutions } from '../data/substitutions'
 import { CATEGORIES, DAY_META, type BuyOverride, type DaySlot, type Leftover, type Ratings, type Recipe, type Swap, type Unit, type WeekPlan } from '../data/types'
 import { normalizeCheckedShopping } from './shopping'
@@ -80,13 +80,10 @@ function recipe(value: unknown, path: string): Recipe {
   return item
 }
 
-function swaps(value: unknown, path: string, dishes: Recipe[]): Record<string, Swap> {
+function swaps(value: unknown, path: string, dishes: Recipe[], legacyWarnings?: string[]): Record<string, Swap> {
   const output: Record<string, Swap> = {}
   for (const [fromId, raw] of Object.entries(object(value, path))) {
     ingredient(fromId, path)
-    if (!dishes.some(dish => dish.ingredients.some(line => line.ingredientId === fromId))) {
-      fail(path, `продукт «${fromId}» не входит в блюдо`)
-    }
     const row = object(raw, path, ['toId', 'customNote', 'amountRatio'])
     const swap: Swap = {}
     if (row.customNote !== undefined) swap.customNote = text(row.customNote, path, 1000)
@@ -100,6 +97,18 @@ function swaps(value: unknown, path: string, dishes: Recipe[]): Record<string, S
       swap.amountRatio = pair.amountRatio
     } else if (!swap.customNote || row.amountRatio !== undefined) {
       fail(path, 'выберите продукт для замены или оставьте только заметку')
+    }
+    // Older clients could keep a previous soup's or salad's swap after
+    // changing the dish. Only quarantine a fully validated entry.
+    const contains = (dish: Recipe) => dish.ingredients.some(line => line.ingredientId === fromId)
+    if (!dishes.some(contains)) {
+      if (!legacyWarnings || !recipes.some(dish => dish.type === dishes[0].type && contains(dish))) {
+        fail(path, `продукт «${fromId}» не входит в блюдо`)
+      }
+      const from = ingredientById.get(fromId)!.name
+      const to = swap.toId ? ' → ' + ingredientById.get(swap.toId)!.name : ' (заметка)'
+      legacyWarnings.push(`${path} — ${from}${to}. Запись пропущена, так как исходного продукта больше нет в блюде.`)
+      continue
     }
     output[fromId] = swap
   }
@@ -115,7 +124,7 @@ function deduction(value: unknown, path: string, cooked?: boolean): Record<strin
   return result
 }
 
-function daySlot(value: unknown, index: number): DaySlot {
+function daySlot(value: unknown, index: number, legacyWarnings?: string[]): DaySlot {
   const path = `День ${index + 1}`
   const d = object(value, path, [
     'id', 'cookLabel', 'lunchLabel', 'recipeId', 'lunchRecipeId', 'saladId', 'busy',
@@ -134,8 +143,8 @@ function daySlot(value: unknown, index: number): DaySlot {
     recipeId: dinner.id,
     saladId: salad.id,
     busy: flag(d.busy, path),
-    mainSwaps: swaps(d.mainSwaps === undefined ? {} : d.mainSwaps, `${path}, замены в основном блюде`, [dinner, lunch]),
-    saladSwaps: swaps(d.saladSwaps === undefined ? {} : d.saladSwaps, `${path}, замены в салате`, [salad]),
+    mainSwaps: swaps(d.mainSwaps === undefined ? {} : d.mainSwaps, `${path}, замены в основном блюде`, [dinner, lunch], legacyWarnings),
+    saladSwaps: swaps(d.saladSwaps === undefined ? {} : d.saladSwaps, `${path}, замены в салате`, [salad], legacyWarnings),
   }
   if (d.lunchRecipeId !== undefined) day.lunchRecipeId = lunch.id
   if (d.mainCooked !== undefined) day.mainCooked = flag(d.mainCooked, path)
@@ -145,10 +154,10 @@ function daySlot(value: unknown, index: number): DaySlot {
   return day
 }
 
-function week(value: unknown, defaults: PersistedState): WeekPlan | null {
+function week(value: unknown, defaults: PersistedState, legacyWarnings?: string[]): WeekPlan | null {
   if (value === null) return null
   const plan = object(value, 'Неделя', ['days', 'generatedAt'])
-  const days = list(plan.days, 'Дни недели', 7).map(daySlot)
+  const days = list(plan.days, 'Дни недели', 7).map((day, index) => daySlot(day, index, legacyWarnings))
   if (days.length !== 7) fail('Неделя', 'в плане должно быть семь дней')
   const labels = new Set<string>()
   const presetIds = new Set(defaults.week?.days.map(d => d.id))
@@ -211,7 +220,7 @@ function overrides(value: unknown): Record<string, BuyOverride> {
 
 // Construct a new state from known fields. Never spread import metadata over
 // application state, and never apply a new sample menu as a migration.
-export function validateState(value: unknown, defaults: PersistedState): PersistedState {
+export function validateState(value: unknown, defaults: PersistedState, legacyWarnings?: string[]): PersistedState {
   const data = object(value, 'Сохранение', [...Object.keys(defaults), 'version', 'exportedAt', '_sync'])
   if (data.version !== undefined && data.version !== 1) fail('Сохранение', 'эта версия файла не поддерживается')
   if (data.exportedAt !== undefined) timestamp(data.exportedAt, 'Дата экспорта')
@@ -223,7 +232,7 @@ export function validateState(value: unknown, defaults: PersistedState): Persist
   }
   const checked = list(data.checkedShopping === undefined ? [] : data.checkedShopping, 'Отметки покупок', 1000)
   return {
-    week: week(data.week, defaults),
+    week: week(data.week, defaults, legacyWarnings),
     leftovers: leftovers(data.leftovers),
     checkedShopping: normalizeCheckedShopping(checked.map(v => ingredient(text(v, 'Отметки покупок').trim(), 'Отметки покупок'))),
     ratings: ratings(data.ratings === undefined ? {} : data.ratings),

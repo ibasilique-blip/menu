@@ -1,4 +1,4 @@
-import { defaultState, exportState, importState, parsePersistedState, type PersistedState as Menu } from './storage'
+import { defaultState, exportState, importState, parseLegacyState, parsePersistedState, type PersistedState as Menu } from './storage'
 import { reconcile, same, type Choice, type Conflict } from './reconcile'
 import type { SyncStatus } from './cloudSync'
 
@@ -39,7 +39,18 @@ function revision(n: unknown): number {
   return n
 }
 
+class SnapshotError extends Error {}
+type TransferCopy = { raw: string; warnings: string[] }
+
 function readSnapshot(data: unknown, writing: boolean) {
+  try {
+    return validateSnapshot(data, writing)
+  } catch (err) {
+    throw new SnapshotError(reason(err))
+  }
+}
+
+function validateSnapshot(data: unknown, writing: boolean) {
   if (!data || typeof data !== 'object' || !('revision' in data) || !('state' in data)) {
     throw new Error('Сервер не вернул меню.')
   }
@@ -50,10 +61,13 @@ function readSnapshot(data: unknown, writing: boolean) {
   const raw = data.state
   const rev = revision(data.revision)
   const empty = rev === 0 && !!raw && typeof raw === 'object' && !Array.isArray(raw) && !Object.keys(raw).length
-  const state = parsePersistedState(empty ? defaultState : raw)
+  const { state, warnings } = rev === 0 && !empty
+    ? parseLegacyState(raw)
+    : { state: parsePersistedState(empty ? defaultState : raw), warnings: [] }
+  const original = warnings.length ? { raw: JSON.stringify(raw), warnings } : null
   // Seed empty rows and normalize legacy snapshots with a conditional full
   // save on the first edit, before switching to per-ingredient operations.
-  return { revision: rev, state, empty: empty || !same(raw, state), status }
+  return { revision: rev, state, empty: empty || !same(raw, state), status, original }
 }
 
 function readJournal(raw: string | null): Journal {
@@ -111,6 +125,7 @@ function reason(error: unknown) {
 
 export class SyncQueue {
   readonly key: string
+  transferCopy: TransferCopy | null = null
   private disk: Disk
   private remote: Transport
   private journal: Journal
@@ -129,6 +144,14 @@ export class SyncQueue {
     this.remote = remote
     this.raw = disk.getItem(key)
     this.journal = readJournal(this.raw)
+    const raw = disk.getItem(key + ':before-transfer')
+    if (raw) {
+      try {
+        this.transferCopy = { raw, warnings: parseLegacyState(JSON.parse(raw)).warnings }
+      } catch {
+        this.transferCopy = { raw, warnings: ['Исходная копия требует ручной проверки.'] }
+      }
+    }
     this.view = { state: this.journal.state, pending: dirty(this.journal), status: 'syncing', conflicts: [], message: '' }
   }
 
@@ -149,6 +172,21 @@ export class SyncQueue {
     if (this.disk.getItem(this.key) !== this.raw) throw new Error('Меню изменилось в другой вкладке. Обновите страницу.')
   }
 
+  private readRemote(raw: unknown) {
+    const snapshot = readSnapshot(raw, false)
+    if (snapshot.original && !this.transferCopy && this.journal.revision === null) {
+      // Retain untouched revision zero separately from import/conflict restores.
+      this.checkTab()
+      try {
+        this.disk.setItem(this.key + ':before-transfer', snapshot.original.raw)
+      } catch {
+        throw new SnapshotError('Не удалось сохранить исходную копию. Освободите место и повторите.')
+      }
+      this.transferCopy = snapshot.original
+    }
+    return snapshot
+  }
+
   private saveBackup() {
     this.checkTab()
     this.disk.setItem(this.key + ':backup', exportState(this.journal.state))
@@ -162,9 +200,24 @@ export class SyncQueue {
     this.journal = next
   }
 
-  backup = () => {
-    const raw = this.disk.getItem(this.key + ':backup')
-    return raw === null ? null : importState(raw)
+  backup = (kind?: 'import' | 'conflict' | 'shared'): Menu | null => {
+    if (!kind || kind === 'import') {
+      const raw = this.disk.getItem(this.key + ':backup')
+      if (raw !== null) return importState(raw)
+      if (kind) return null
+    }
+    const pair = this.disk.getItem(this.key + ':conflict')
+    if (pair === null) return null
+    return parsePersistedState(JSON.parse(pair)[kind === 'shared' ? 'shared' : 'local'])
+  }
+
+  replace = (reviewed: Menu, next: Menu) => {
+    if (this.stopped || this.pendingConflict) return false
+    if (!same(reviewed, this.journal.state)) {
+      this.show('error', 'Меню изменилось. Сравните версии заново.')
+      return false
+    }
+    return this.edit(next, { backup: true })
   }
 
   edit = (update: Menu | ((prev: Menu) => Menu), opts: { slow?: boolean; backup?: boolean } = {}) => {
@@ -192,10 +245,13 @@ export class SyncQueue {
     // Once a request succeeded, only replay edits made AFTER it was sent.
     // A duplicate receipt can already contain later changes from the other phone.
     const base = acknowledged && j.flight ? j.flight.target : j.base
-    const { state, conflicts } = reconcile(base, j.state, snapshot.state, choice)
+    const { state, conflicts, shoppingConflict } = reconcile(base, j.state, snapshot.state, choice)
     if (conflicts.length && !choice) {
       this.pendingConflict = snapshot
-      this.show('conflict', 'Одна запись изменена на двух устройствах.', conflicts)
+      const message = shoppingConflict
+        ? 'На другом устройстве изменились меню или покупки. Выберите неделю вместе с её списком покупок.'
+        : 'Одни и те же данные изменились на двух устройствах.'
+      this.show('conflict', message, conflicts)
       return
     }
     this.persist({
@@ -209,7 +265,11 @@ export class SyncQueue {
   resolve = (choice: Choice) => {
     if (!this.pendingConflict) return
     try {
-      this.saveBackup()
+      // Do not replace the rollback point saved immediately before an import.
+      this.checkTab()
+      this.disk.setItem(this.key + ':conflict', JSON.stringify({
+        local: this.journal.state, shared: this.pendingConflict.state,
+      }))
       this.accept(this.pendingConflict, this.pendingConflictAcknowledged, choice)
       void this.refresh()
     } catch (e) {
@@ -230,7 +290,7 @@ export class SyncQueue {
         const raw = await this.remote.read()
         if (this.stopped) return
         this.pendingConflictAcknowledged = false
-        this.accept(readSnapshot(raw, false), false)
+        this.accept(this.readRemote(raw), false)
         continue
       }
       if (!dirty(j) || j.revision === null) return
@@ -257,7 +317,10 @@ export class SyncQueue {
     this.requested = true
     if (!this.running) {
       this.running = this.drain().catch(err => {
-        if (!this.stopped) this.show(dirty(this.journal) ? 'pending' : 'offline', reason(err))
+        if (!this.stopped) {
+          const status = err instanceof SnapshotError ? 'error' : dirty(this.journal) ? 'pending' : 'offline'
+          this.show(status, reason(err))
+        }
       }).finally(() => { this.running = null })
     }
     return this.running

@@ -13,6 +13,8 @@ end $$;
 create role anon nologin;
 create role authenticated nologin;
 create role service_role nologin;
+create role menu_test_reader nologin;
+grant menu_test_reader to authenticated;
 create schema auth;
 create table auth.users (id uuid primary key);
 comment on table auth.users is 'menu_test:synthetic-only';
@@ -36,8 +38,8 @@ create policy "Allow public access to menu_app_state" on public.menu_app_state
 create policy menu_app_state_anon_all on public.menu_app_state
   for all to anon, authenticated using (true) with check (true);
 insert into public.menu_app_state(id, state, updated_at)
-  values ('default', '{"week":null,"leftovers":[],"checkedShopping":[],"budgetCap":5000}',
+  values ('default', '{"week":null,"leftovers":[],"checkedShopping":[],"budgetCap":5000,"_sync":{"clientId":"old","revision":7}}',
           '2026-12-01 00:00:00+00');
--- No actual invitations here. Both schema runs share this test session.
+-- Synthetic digest for callers that run all fixtures in one psql session.
 select set_config('menu.bootstrap_hash',encode(sha256(convert_to(repeat('a',48),'UTF8')),'hex'),false);
 commit;

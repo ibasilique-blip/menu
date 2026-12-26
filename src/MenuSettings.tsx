@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Account } from './Household'
 import { compareMenus, type Difference } from './lib/menuDiff'
 import type { Choice } from './lib/reconcile'
-import { defaultState, exportState, importState, MAX_IMPORT_BYTES, type PersistedState } from './lib/storage'
+import { defaultState, downloadRaw, exportState, importState, leftoverPresetState, MAX_IMPORT_BYTES, previewImport, type PersistedState } from './lib/storage'
 import type { SyncQueue } from './lib/syncQueue'
 
 const primary = 'min-h-12 w-full rounded-full bg-[var(--green)] px-4 text-white disabled:opacity-60'
@@ -44,27 +44,18 @@ export function ConflictDialog({ conflicts, message, onResolve }: {
       <h2 className="serif text-2xl" id="conflict-title">Какую версию оставить?</h2>
       <p role="alert">{message}</p>
       <Comparison changes={conflicts} right="В общем меню" />
-      <p className="text-sm">Выбор относится ко всем различиям выше. Остальные правки сохранятся. Копия этого устройства останется в настройках.</p>
+      <p className="text-sm">Выбор относится ко всем различиям выше. Остальные правки сохранятся. Обе версии последнего конфликта останутся в настройках этого устройства.</p>
       <button className={primary} onClick={() => onResolve('local')}>Оставить с этого устройства</button>
       <button className={secondary} onClick={() => onResolve('remote')}>Принять из общего меню</button>
     </div>
   </dialog>
 }
 
-function download(state: PersistedState) {
-  const url = URL.createObjectURL(new Blob([exportState(state)], { type: 'application/json' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = 'menu-na-nedelyu.json'
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
-type Preview = { title: string; next: PersistedState }
-function readRecovery(key: string) {
+type Preview = { title: string; reviewed: PersistedState; next: PersistedState; warnings?: string[] }
+function readRecovery(key: string, reviewed: PersistedState) {
   try {
     const raw = localStorage.getItem(key)
-    return { error: '', preview: raw ? { title: 'Резервная копия', next: importState(raw) } : null }
+    return { error: '', preview: raw ? { title: 'Резервная копия', reviewed, next: importState(raw) } : null }
   } catch (e) {
     return { error: e instanceof Error ? e.message : 'Не удалось прочитать копию.', preview: null }
   }
@@ -81,12 +72,23 @@ export function MenuSettings({ account, state, queue, onClose, onApplied, openAc
   const ref = useModal()
   const input = useRef<HTMLInputElement>(null)
   const restoreKey = account.storageKey + ':restore'
-  const [recovery] = useState(() => readRecovery(restoreKey))
+  const [recovery] = useState(() => readRecovery(restoreKey, state))
   const [preview, setPreview] = useState<Preview | null>(recovery.preview)
   const [error, setError] = useState(recovery.error)
   const [access, setAccess] = useState(openAccess)
   const [reading, setReading] = useState(false)
-  const changes = preview ? compareMenus(state, preview.next) : []
+  const changes = preview ? compareMenus(preview.reviewed, preview.next) : []
+  const transfer = queue.transferCopy
+  const conflictCopies = !!localStorage.getItem(account.storageKey + ':conflict')
+
+  function inspect(kind: 'import' | 'conflict' | 'shared', title: string) {
+    setError('')
+    try {
+      const next = queue.backup(kind)
+      if (!next) throw new Error('На этом устройстве пока нет резервной копии.')
+      setPreview({ title, reviewed: state, next })
+    } catch (e) { fail(e) }
+  }
 
   function fail(e: unknown) {
     setError(e instanceof Error ? e.message : 'Не удалось прочитать сохранение.')
@@ -102,15 +104,15 @@ export function MenuSettings({ account, state, queue, onClose, onApplied, openAc
     setReading(true)
     try {
       if (file.size > MAX_IMPORT_BYTES) throw new Error('Максимальный размер файла — 2 МБ.')
-      const next = importState(await file.text())
-      setPreview({ title: 'Импорт меню', next })
+      const { state: next, warnings } = previewImport(await file.text())
+      setPreview({ title: 'Импорт меню', reviewed: state, next, warnings })
     } catch (e) { fail(e) }
     finally { setReading(false) }
   }
 
   function apply() {
     if (!preview) return
-    if (!queue.edit(preview.next, { backup: true })) {
+    if (!queue.replace(preview.reviewed, preview.next)) {
       setError(queue.get().message || 'Не удалось сохранить изменения.')
       return
     }
@@ -125,8 +127,12 @@ export function MenuSettings({ account, state, queue, onClose, onApplied, openAc
         <button type="button" onClick={close} className="min-h-11 text-[var(--green)]">Закрыть</button>
       </div>
       {access ? <Devices account={account} pending={queue.get().pending} onBack={() => setAccess(false)} /> : preview ? <>
+        {!!preview.warnings?.length && <div role="alert" className="max-h-[25dvh] overflow-auto text-sm">
+          <p>Эти данные останутся только в исходном файле. Сохраните его.</p>
+          {preview.warnings.map((warning, i) => <p key={i}>{warning}</p>)}
+        </div>}
         {changes.length ? <>
-          <p>После синхронизации изменения увидят оба участника. Перед заменой сохраним текущую копию в этом браузере.</p>
+          <p>Вы замените общее меню для обоих участников. В этом браузере останется копия перед последней заменой.</p>
           <Comparison changes={changes} right="После замены" />
           <button className={primary} onClick={apply}>Применить изменения</button>
         </> : <p>Меню и настройки совпадают. Заменять данные не нужно.</p>}
@@ -135,7 +141,8 @@ export function MenuSettings({ account, state, queue, onClose, onApplied, openAc
         <p className="break-words text-sm">{profile(account.slot)} · {account.name}</p>
         <button className={primary} onClick={() => { setAccess(true); setError('') }}>QR-код и устройства</button>
         {!account.recovery && <p className="text-sm">Откройте «QR-код и устройства» и сохраните личный резервный ключ.</p>}
-        <button className={secondary} onClick={() => download(state)}>Скачать JSON</button>
+        <button className={secondary} onClick={() => downloadRaw(exportState(state), 'menu-na-nedelyu.json')}>Скачать JSON</button>
+        {transfer && <button className={secondary} onClick={() => downloadRaw(transfer.raw, 'menu-original.json')}>Скачать оригинал до переноса</button>}
         <input type="file" accept=".json,application/json" ref={input} hidden onChange={e => {
           const file = e.currentTarget.files?.[0]
           e.currentTarget.value = ''
@@ -144,17 +151,19 @@ export function MenuSettings({ account, state, queue, onClose, onApplied, openAc
         <button className={secondary} disabled={reading} onClick={() => input.current?.click()}>
           {reading ? 'Проверяем файл…' : 'Загрузить JSON'}
         </button>
+        <button className={secondary} disabled={reading} onClick={() => inspect('import', 'Копия до замены')}>Открыть копию до замены</button>
+        {conflictCopies && <>
+          <p className="text-sm">До решения последнего конфликта</p>
+          <button className={secondary} disabled={reading} onClick={() => inspect('conflict', 'На устройстве до конфликта')}>Копия с этого устройства</button>
+          <button className={secondary} disabled={reading} onClick={() => inspect('shared', 'Общее меню до конфликта')}>Копия общего меню</button>
+        </>}
         <button className={secondary} disabled={reading} onClick={() => {
           setError('')
-          try {
-            const next = queue.backup()
-            if (!next) throw new Error('На этом устройстве пока нет резервной копии.')
-            setPreview({ title: 'Резервная копия', next })
-          } catch (e) { fail(e) }
-        }}>Открыть резервную копию</button>
+          setPreview({ title: 'Пример 22–28 декабря', reviewed: state, next: leftoverPresetState(state) })
+        }}>Посмотреть пример 22–28 декабря</button>
         <button className="min-h-11 text-[var(--terracotta)]" disabled={reading} onClick={() => {
           setError('')
-          setPreview({ title: 'Исходное меню', next: defaultState })
+          setPreview({ title: 'Исходное меню', reviewed: state, next: defaultState })
         }}>Вернуть исходное меню</button>
       </>}
       {error && <p role="alert" className="break-words text-[var(--terracotta)]">{error}</p>}

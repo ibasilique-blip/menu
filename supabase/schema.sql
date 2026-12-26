@@ -2,6 +2,8 @@
 -- Both a new installation and the original, single-row schema are supported.
 begin;
 set local lock_timeout = '10s';
+-- Fail rather than inspecting only the rows visible through a policy.
+set local row_security = off;
 
 create schema if not exists menu_private;
 revoke all on schema menu_private from public, anon, authenticated, service_role;
@@ -12,25 +14,34 @@ create table if not exists public.menu_app_state (
   updated_at timestamptz not null default now()
 );
 lock table public.menu_app_state in access exclusive mode;
+do $$
+begin
+  if exists (select 1 from public.menu_app_state where id is distinct from 'default') then
+    raise exception 'Unexpected source household. Expected only default.';
+  end if;
+end $$;
 alter table public.menu_app_state
   add column if not exists revision bigint not null default 0
   check (revision between 0 and 9007199254740991);
 
--- Immutable on rerun. Snapshot the old JSON, including any legacy _sync field,
--- before inserting a placeholder or enabling access for the two members.
-create table if not exists menu_private.pre_auth_backup (
-  household_id text primary key,
-  state jsonb not null,
-  revision bigint not null,
-  updated_at timestamptz not null,
-  saved_at timestamptz not null default clock_timestamp()
-);
+-- Capture the original JSON (including _sync) exactly once. An empty backup
+-- on a fresh install must stay empty even after the first edits and reruns.
+do $$
+begin
+  if to_regclass('menu_private.pre_auth_backup') is null then
+    create table menu_private.pre_auth_backup (
+      household_id text primary key,
+      state jsonb not null,
+      revision bigint not null,
+      updated_at timestamptz not null,
+      saved_at timestamptz not null default clock_timestamp()
+    );
+    insert into menu_private.pre_auth_backup (household_id, state, revision, updated_at)
+      select id, state, revision, updated_at from public.menu_app_state;
+  end if;
+end $$;
 alter table menu_private.pre_auth_backup enable row level security;
 revoke all on menu_private.pre_auth_backup from public, anon, authenticated, service_role;
-insert into menu_private.pre_auth_backup (household_id, state, revision, updated_at)
-  select id, state, revision, updated_at from public.menu_app_state
-  where id = 'default'
-  on conflict (household_id) do nothing;
 
 insert into public.menu_app_state (id) values ('default') on conflict (id) do nothing;
 
@@ -303,6 +314,31 @@ revoke all on function public.menu_device(text,text,jsonb), menu_private.dispatc
   from public, anon, authenticated, service_role;
 grant usage on schema menu_private to anon;
 grant execute on function public.menu_device(text,text,jsonb), menu_private.dispatch(text,text,jsonb) to anon;
+
+-- REVOKE on the named roles cannot remove permissions inherited from another
+-- role. Also check individual columns, which can be readable without table SELECT.
+do $$
+declare
+  client name;
+  exposed regclass;
+  privileges text := 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER';
+begin
+  if current_setting('server_version_num')::int >= 170000 then
+    privileges := privileges || ',MAINTAIN';
+  end if;
+  foreach client in array array['anon','authenticated']::name[] loop
+    select c.oid into exposed from pg_catalog.pg_class c
+      where c.relkind in ('r','p','v','m','f')
+        and (c.relnamespace = 'menu_private'::regnamespace or c.oid = 'public.menu_app_state'::regclass)
+        and (has_table_privilege(client, c.oid, privileges)
+          or has_any_column_privilege(client, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES'))
+      limit 1;
+    if found then
+      raise exception 'Direct data access remains for % on %', client, exposed;
+    end if;
+  end loop;
+end $$;
+
 -- Atomically provision the first phone and verify that the source row is
 -- byte-for-byte equivalent as JSONB before the initial access switch commits.
 -- This setting contains the digest only. Never put a live secret in SQL.

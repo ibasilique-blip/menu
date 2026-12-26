@@ -1,17 +1,21 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { menuEndpoint } from './menuEndpoint'
 
-const DEFAULT_SUPABASE_URL = 'https://kuwdagjlwuxluxkhdvbk.supabase.co'
-const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_KukR9a4rNovff0vlEbmF5w_NWgIQay7'
+const endpoint = menuEndpoint(location, import.meta.env.PROD,
+  import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY)
 
-export const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim() || DEFAULT_SUPABASE_URL
-export const SUPABASE_PUBLISHABLE_KEY =
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() || DEFAULT_SUPABASE_PUBLISHABLE_KEY
+export const supabaseConfigured = endpoint !== null
+export const setupMessage = 'Для тестового запуска укажите в файле .env.local адрес отдельного проекта Supabase (VITE_SUPABASE_URL) и его публичный ключ (VITE_SUPABASE_PUBLISHABLE_KEY). Затем перезапустите сервер разработки или пересоберите приложение.'
+// device.ts parses this URL at import time for its storage namespace. The
+// placeholder never reaches createClient, even if called before mounting.
+export const SUPABASE_URL = endpoint?.url ?? 'https://unconfigured.invalid'
 
 let client: SupabaseClient | null = null
 
 export function getSupabaseClient(): SupabaseClient {
+  if (!endpoint) throw new Error(setupMessage)
   if (!client) {
-    client = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+    client = createClient(endpoint.url, endpoint.publishableKey, {
       auth: {
         persistSession: false,
         autoRefreshToken: false,

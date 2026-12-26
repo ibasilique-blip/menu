@@ -34,6 +34,8 @@ test('offline launch only serves compiled static files and never caches Supabase
     },
     match: (url: string) => urls.has(url) ? url : undefined,
   }
+  let status = 0
+  let calls = 0
   runInNewContext(worker, {
     URL, Request,
     self: {
@@ -45,7 +47,11 @@ test('offline launch only serves compiled static files and never caches Supabase
       keys: async () => ['weekly-menu:' + scope + ':old', 'another-site'],
       delete: async (id: string) => removed.push(id),
     },
-    fetch: async () => { throw new Error('offline') },
+    fetch: async () => {
+      calls++
+      if (!status) throw new Error('offline')
+      return { status }
+    },
   })
   for (const name of ['install', 'activate']) {
     let task: Promise<void> | undefined
@@ -61,6 +67,17 @@ test('offline launch only serves compiled static files and never caches Supabase
   }
   assert.equal(await request(scope + '?from=shop', 'navigate'), scope + 'index.html')
   assert.equal(await request(scope + 'assets/app.js'), scope + 'assets/app.js')
+  status = 503
+  assert.equal(await request(scope, 'navigate'), scope + 'index.html')
+  for (status of [200, 403, 404]) {
+    const result = await request(scope + 'index.html', 'navigate')
+    assert.equal(JSON.stringify(result), JSON.stringify({ status }))
+  }
+  status = 502
+  urls.delete(scope + 'index.html')
+  const before = calls
+  assert.equal(JSON.stringify(await request(scope, 'navigate')), '{"status":502}')
+  assert.equal(calls, before + 1)
   assert.equal(request('https://example.test/other/', 'navigate'), undefined)
   assert.equal(request('https://db.example.test/rest/v1/menu_app_state'), undefined)
   assert.equal(request(scope + 'assets/map.json'), undefined)

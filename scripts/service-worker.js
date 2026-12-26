@@ -32,9 +32,16 @@ self.addEventListener('fetch', event => {
     // Prefer the latest site while online. The last complete release remains
     // available once all tabs close, even during a network outage.
     if (navigation) {
-      try { return await fetch(req) } catch { /* fall back to installed index */ }
+      let response, networkError
+      try {
+        response = await fetch(req)
+        if (response.status < 500) return response
+      } catch (error) { networkError = error }
+      const cached = await (await caches.open(name)).match(index)
+      if (cached || response) return cached ?? response
+      throw networkError
     }
     const cache = await caches.open(name)
-    return await cache.match(navigation ? index : req.url) ?? fetch(req)
+    return await cache.match(req.url) ?? fetch(req)
   })())
 })
