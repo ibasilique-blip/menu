@@ -1,10 +1,9 @@
 import { buildLeftoverWeek, LEFTOVER_PANTRY, LEFTOVER_PRESET_VERSION } from '../data/leftoverWeek'
 import type { BuyOverride, Leftover, PersonView, Ratings, WeekPlan } from '../data/types'
-import { normalizeCheckedShopping } from './shopping'
+import { validateState } from './validation'
 
 export const STORAGE_KEY = 'menu-na-nedelyu-v1'
 const KEY = STORAGE_KEY
-const CLIENT_ID_KEY = 'menu-na-nedelyu-client-id'
 
 export type PersistedState = {
   week: WeekPlan | null
@@ -40,77 +39,63 @@ function applyLeftoverPreset(state: PersistedState): PersistedState {
     week: buildLeftoverWeek(state.ratings, state.ironFocus),
     leftovers: LEFTOVER_PANTRY,
     checkedShopping: [],
+    buyOverrides: {},
     presetVersion: LEFTOVER_PRESET_VERSION,
   }
 }
 
 export function parsePersistedState(raw: unknown): PersistedState {
-  const parsed = (raw && typeof raw === 'object' ? raw : {}) as Partial<PersistedState>
-  const state: PersistedState = {
-    week: parsed.week === undefined ? defaultState.week : parsed.week,
-    leftovers: Array.isArray(parsed.leftovers) ? parsed.leftovers : [],
-    checkedShopping: normalizeCheckedShopping(parsed.checkedShopping),
-    ratings: parsed.ratings && typeof parsed.ratings === 'object' ? parsed.ratings : {},
-    budgetCap: typeof parsed.budgetCap === 'number' ? parsed.budgetCap : defaultState.budgetCap,
-    budgetLimited: parsed.budgetLimited ?? defaultState.budgetLimited,
-    personView: parsed.personView ?? defaultState.personView,
-    ironFocus: parsed.ironFocus ?? true,
-    presetVersion: parsed.presetVersion ?? 1,
-    buyOverrides: parsed.buyOverrides && typeof parsed.buyOverrides === 'object' ? parsed.buyOverrides : {},
-    assembleCount: parsed.assembleCount ?? 0,
-  }
-  if (state.presetVersion < LEFTOVER_PRESET_VERSION) return applyLeftoverPreset(state)
-  return state
+  return validateState(raw, defaultState)
 }
 
-export function hasSavedLocalState(): boolean {
-  try {
-    return Boolean(localStorage.getItem(KEY))
-  } catch {
-    return false
-  }
+// Only for revision zero and explicit legacy previews. Keep the source for
+// download when a warning is returned. Queue writes and backups stay strict.
+export function parseLegacyState(raw: unknown) {
+  const warnings: string[] = []
+  const state = validateState(raw, defaultState, warnings)
+  return { state, warnings }
 }
 
 export function loadState(): PersistedState {
-  try {
-    const raw = localStorage.getItem(KEY)
-    if (!raw) return defaultState
-    return parsePersistedState(JSON.parse(raw))
-  } catch {
-    return defaultState
-  }
+  const raw = localStorage.getItem(KEY)
+  return raw === null ? defaultState : importState(raw)
 }
 
 export function saveState(state: PersistedState) {
-  localStorage.setItem(KEY, JSON.stringify({
-    ...state,
-    checkedShopping: normalizeCheckedShopping(state.checkedShopping),
-  }))
-}
-
-export function getClientId(): string {
-  try {
-    const existing = localStorage.getItem(CLIENT_ID_KEY)
-    if (existing) return existing
-    const next = crypto.randomUUID()
-    localStorage.setItem(CLIENT_ID_KEY, next)
-    return next
-  } catch {
-    return `local-${Date.now()}`
-  }
+  localStorage.setItem(KEY, JSON.stringify(parsePersistedState(state)))
 }
 
 export function exportState(state: PersistedState): string {
   return JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), ...state }, null, 2)
 }
 
+export function downloadRaw(raw: string, filename: string) {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([raw], { type: 'application/json' }))
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
+
+export const MAX_IMPORT_BYTES = 2 * 1024 * 1024
+
+function readJson(raw: string): unknown {
+  if (raw.length > MAX_IMPORT_BYTES || new Blob([raw]).size > MAX_IMPORT_BYTES) {
+    throw new Error('Сохранение слишком большое. Максимальный размер файла — 2 МБ.')
+  }
+  try {
+    return JSON.parse(raw)
+  } catch {
+    throw new Error('Неверный формат JSON. Выберите файл сохранения меню.')
+  }
+}
+
 export function importState(raw: string): PersistedState {
-  const parsed = JSON.parse(raw) as Partial<PersistedState>
-  if (!parsed || typeof parsed !== 'object') throw new Error('Файл не похож на сохранение меню')
-  return parsePersistedState({
-    ...parsed,
-    presetVersion: parsed.presetVersion ?? LEFTOVER_PRESET_VERSION,
-  })
+  return parsePersistedState(readJson(raw))
+}
+
+export function previewImport(raw: string) {
+  return parseLegacyState(readJson(raw))
 }
 
 export function leftoverPresetState(state: PersistedState): PersistedState {

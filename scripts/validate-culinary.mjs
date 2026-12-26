@@ -1,9 +1,10 @@
 import { readFileSync, readdirSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
-const root = new URL('../src/data', import.meta.url)
+const root = fileURLToPath(new URL('../src/data', import.meta.url))
 const files = readdirSync(root).filter((name) => name.endsWith('.ts'))
-const text = files.map((name) => readFileSync(join(root.pathname, name), 'utf8')).join('\n')
+const text = files.map((name) => readFileSync(join(root, name), 'utf8')).join('\n')
 
 const forbidden = [
   [/свинин/i, 'свинина'],

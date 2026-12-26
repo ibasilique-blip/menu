@@ -1,0 +1,53 @@
+name: Menu checks
+
+on:
+  workflow_call:
+  push:
+    branches: [codex/menu-fixes-01-05]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run lint
+      - run: npm run build
+      - name: Check cancel, confirm and restore in Chrome
+        run: node --import ./scripts/register-tests.mjs scripts/check-preview.mjs
+  database:
+    strategy:
+      matrix:
+        postgres: [16, 17]
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_DB: menu_test
+          POSTGRES_PASSWORD: disposable-local-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d menu_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check migration twice, grants, row policies and replay
+        env:
+          PGPASSWORD: disposable-local-test
+        run: bash scripts/check-migration.sh

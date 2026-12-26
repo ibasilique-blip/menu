@@ -1,6 +1,6 @@
 import { getIngredient } from '../data/ingredients'
 import { getRecipe } from '../data/salads'
-import { substitutionsFor } from '../data/substitutions'
+import { reviewedVariant } from '../data/substitutions'
 import type { Macros, PersonView, Recipe, RecipeIngredient, Swap } from '../data/types'
 
 export const EMPTY_MACROS: Macros = { kcal: 0, p: 0, f: 0, c: 0 }
@@ -157,29 +157,24 @@ export type ResolvedLine = RecipeIngredient & {
   originalId: string
   swapped: boolean
   customNote?: string
-  stepNote?: string
 }
 
 export function resolveLines(recipe: Recipe, swaps: Record<string, Swap> = {}): ResolvedLine[] {
+  const variant = reviewedVariant(recipe, swaps)
   return recipe.ingredients.map((line) => {
-    const swap = swaps[line.ingredientId]
-    if (!swap) {
-      return { ...line, originalId: line.ingredientId, swapped: false }
+    const customNote = swaps[line.ingredientId]?.customNote
+    const originalId = line.ingredientId
+    if (!variant || variant.fromId !== originalId) {
+      return { ...line, originalId, swapped: false, customNote }
     }
-    if (swap.customNote && !swap.toId) {
-      return { ...line, originalId: line.ingredientId, swapped: true, customNote: swap.customNote }
-    }
-    const rule = substitutionsFor(line.ingredientId).find((item) => item.toId === swap.toId)
-    const ratio = swap.amountRatio ?? rule?.amountRatio ?? 1
     return {
       ...line,
-      ingredientId: swap.toId ?? line.ingredientId,
-      amount: roundAmount(line.amount * ratio, swap.toId ?? line.ingredientId),
-      originalId: line.ingredientId,
+      ingredientId: variant.toId,
+      amount: line.amount * variant.amountRatio,
+      originalId,
       swapped: true,
-      customNote: swap.customNote,
-      stepNote: rule?.stepNote ?? rule?.note,
-      note: rule?.note ?? line.note,
+      customNote,
+      note: variant.note,
     }
   })
 }

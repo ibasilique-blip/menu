@@ -1,11 +1,11 @@
 import { getRecipe } from '../data/salads'
+import { preparationFor } from '../data/substitutions'
 import type { DaySlot, DeductionSnapshot, Leftover, Recipe, Swap, WeekPlan } from '../data/types'
 import { resolveLines, roundAmount } from './nutrition'
 
 export function recipeDeduction(recipe: Recipe, swaps: Record<string, Swap> = {}): DeductionSnapshot {
   const snapshot: DeductionSnapshot = {}
   for (const line of resolveLines(recipe, swaps)) {
-    if (line.customNote && !line.swapped) continue
     snapshot[line.ingredientId] = roundAmount((snapshot[line.ingredientId] ?? 0) + line.amount, line.ingredientId)
   }
   return snapshot
@@ -66,6 +66,9 @@ export function toggleDayCooked(
 
   const recipe = getRecipe(kind === 'main' ? day.recipeId : day.saladId)
   const swaps = kind === 'main' ? day.mainSwaps : day.saladSwaps
+  // A legacy substitution needs confirmation before any stock is deducted.
+  // The undo path above must still restore its original deduction snapshot.
+  if (!preparationFor(recipe, swaps)) return { week, leftovers }
   const needed = recipeDeduction(recipe, swaps)
   if (kind === 'main' && day.lunchRecipeId && day.lunchRecipeId !== day.recipeId) {
     const lunchNeed = recipeDeduction(getRecipe(day.lunchRecipeId))
