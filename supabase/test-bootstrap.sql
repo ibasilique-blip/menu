@@ -29,6 +29,7 @@ create table public.menu_app_state (
   state jsonb not null default '{}'::jsonb,
   updated_at timestamptz not null default now()
 );
+alter publication supabase_realtime add table public.menu_app_state;
 alter table public.menu_app_state enable row level security;
 create policy "Allow public access to menu_app_state" on public.menu_app_state
   for all to anon, authenticated using (true) with check (true);

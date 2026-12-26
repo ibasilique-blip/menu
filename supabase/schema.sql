@@ -34,72 +34,191 @@ insert into menu_private.pre_auth_backup (household_id, state, revision, updated
 
 insert into public.menu_app_state (id) values ('default') on conflict (id) do nothing;
 
-create table if not exists public.menu_household_members (
-  user_id uuid primary key references auth.users(id) on delete cascade,
-  household_id text not null references public.menu_app_state(id),
-  slot smallint not null check (slot in (1, 2)),
-  unique (household_id, slot)
-);
-alter table public.menu_household_members enable row level security;
+-- Only the owner migrates this production schema. The app gets no table grants.
 alter table public.menu_app_state enable row level security;
-
--- Known legacy policy names. Any other policy still aborts the migration.
 drop policy if exists menu_app_state_anon_all on public.menu_app_state;
 drop policy if exists "Allow public access to menu_app_state" on public.menu_app_state;
-drop policy if exists menu_read_own_membership on public.menu_household_members;
-drop policy if exists menu_read_own_household on public.menu_app_state;
-
--- Avoid silently combining our policies with unrelated permissive policies.
 do $$
 begin
-  if exists (
-    select 1 from pg_catalog.pg_policies
-    where schemaname = 'public' and tablename in ('menu_app_state', 'menu_household_members')
-  ) then
-    raise exception 'Unexpected menu policy. Inspect policies before migrating.';
+  if exists (select 1 from pg_catalog.pg_policies
+      where schemaname = 'public' and tablename = 'menu_app_state') then
+    raise exception 'Unexpected menu policy. Review before migrating.';
+  end if;
+  -- Do not publish personal data or the pre-migration image over CDC.
+  if exists (select 1 from pg_catalog.pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'menu_app_state') then
+    alter publication supabase_realtime drop table public.menu_app_state;
   end if;
 end $$;
+revoke all on public.menu_app_state from public, anon, authenticated;
 
-revoke all on public.menu_app_state, public.menu_household_members from public, anon, authenticated;
-grant select on public.menu_app_state, public.menu_household_members to authenticated;
-create policy menu_read_own_membership on public.menu_household_members
-  for select to authenticated using (user_id = (select auth.uid()));
-create policy menu_read_own_household on public.menu_app_state
-  for select to authenticated using (
-    id = (select household_id from public.menu_household_members where user_id = (select auth.uid()))
-  );
-
--- Receipts contain no menus. A lost response can be retried after another
--- member has already made a subsequent edit. Conflicts never consume IDs.
-create table if not exists menu_private.applied_operations (
-  household_id text not null references public.menu_app_state(id),
-  user_id uuid not null,
-  operation_id uuid not null,
-  primary key (household_id, user_id, operation_id)
+create table if not exists menu_private.homes (
+  household_id text primary key references public.menu_app_state(id),
+  topic uuid not null default gen_random_uuid()
 );
-alter table menu_private.applied_operations enable row level security;
-revoke all on menu_private.applied_operations from public, anon, authenticated, service_role;
+insert into menu_private.homes(household_id) select id from public.menu_app_state
+  on conflict (household_id) do nothing;
 
--- Keep the privileged implementation OUT of the schemas exposed by PostgREST.
-create or replace function menu_private.write_state(
-  p_household_id text, p_expected_revision bigint, p_operation_id uuid, p_state jsonb,
-  p_ingredient_id text, p_checked boolean
-) returns jsonb
-language plpgsql volatile security definer set search_path = ''
-as $$
+-- A profile is the stable (home, slot) pair. One device may represent exactly
+-- one profile. A profile may be used from several independently revocable devices.
+create table if not exists menu_private.devices (
+  id uuid primary key default gen_random_uuid(),
+  token_hash bytea unique not null check(octet_length(token_hash) = 32),
+  household_id text not null references menu_private.homes(household_id),
+  slot smallint not null check(slot in (1,2)),
+  name text not null check(length(name) between 1 and 48),
+  created_at timestamptz not null default clock_timestamp(),
+  revoked_at timestamptz
+);
+create table if not exists menu_private.codes (
+  code_hash bytea primary key check(octet_length(code_hash) = 32),
+  household_id text not null references menu_private.homes(household_id),
+  slot smallint not null check(slot in (1,2)),
+  kind text not null check(kind in ('bootstrap','invite','backup')),
+  issuer uuid references menu_private.devices(id),
+  expires_at timestamptz not null,
+  check (issuer is not null or kind = 'bootstrap')
+);
+create unique index if not exists menu_one_recovery_per_slot
+  on menu_private.codes (household_id, slot) where kind = 'backup';
+create unique index if not exists menu_one_invite_per_device
+  on menu_private.codes (issuer) where kind = 'invite';
+create table if not exists menu_private.applied_operations (
+  household_id text not null references menu_private.homes(household_id),
+  slot smallint not null check(slot in (1,2)),
+  operation_id uuid not null,
+  primary key(household_id,slot,operation_id)
+);
+alter table menu_private.homes enable row level security;
+alter table menu_private.devices enable row level security;
+alter table menu_private.codes enable row level security;
+alter table menu_private.applied_operations enable row level security;
+revoke all on all tables in schema menu_private from public, anon, authenticated, service_role;
+
+-- Broadcast invalidations only. The client must authenticate for every read.
+create or replace function menu_private.ping(p_home text)
+returns void language plpgsql security invoker set search_path = '' as $$
+declare channel text;
+begin
+  select 'menu-' || h.topic::text into strict channel from menu_private.homes h where h.household_id=p_home;
+  if to_regprocedure('realtime.send(jsonb,text,text,boolean)') is not null then
+    perform realtime.send('{}'::jsonb, 'refresh', channel, false);
+  end if;
+exception when others then
+  -- A Realtime outage must not roll back a purchase. Clients poll as well.
+  return;
+end $$;
+revoke all on function menu_private.ping(text) from public, anon, authenticated, service_role;
+
+-- Single authenticated boundary. No caller-supplied household, profile identity
+-- or time. Invites can only point at a slot in the issuing device's own home.
+create or replace function menu_private.dispatch(p_device text, p_action text, p_data jsonb)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
 declare
-  member_id uuid := auth.uid();
+  device menu_private.devices%rowtype;
+  ticket menu_private.codes%rowtype;
+  device_hash bytea;
+  new_hash bytea;
+  person smallint;
+  target_id uuid;
+  deadline timestamptz;
+  p_expected_revision bigint;
+  p_operation_id uuid;
+  p_ingredient_id text;
+  p_checked boolean;
+  p_state jsonb;
   current_state jsonb;
   current_revision bigint;
   items jsonb;
   result text;
 begin
-  -- Authorize against the live membership, not caller-supplied claims about
-  -- the home. Lock the membership so a revocation cannot race this write.
-  perform 1 from public.menu_household_members
-    where household_id = p_household_id and user_id = member_id for share;
-  if not found then
-    raise exception 'Household access denied' using errcode = '42501';
+  if p_device is null or p_device !~ '^[0-9a-f]{64}$' then
+    raise exception 'Access denied' using errcode='42501';
+  end if;
+  device_hash := sha256(convert_to(p_device,'UTF8'));
+  select * into device from menu_private.devices d where d.token_hash=device_hash for share;
+  if not found and p_action = 'connect' then
+    if coalesce(p_data->>'code','') !~ '^[0-9a-f]{48}$' then
+      raise exception 'Access denied' using errcode='42501';
+    end if;
+    -- A single DELETE RETURNING serializes simultaneous attempts. Any exception
+    -- including an invalid name rolls the entire redemption back.
+    delete from menu_private.codes c
+      where c.code_hash=sha256(convert_to(p_data->>'code','UTF8'))
+        and c.expires_at > clock_timestamp()
+      returning * into ticket;
+    if not found then raise exception 'Access denied' using errcode='42501'; end if;
+    if ticket.kind='invite' then
+      perform 1 from menu_private.devices d where d.id=ticket.issuer and d.revoked_at is null
+        and d.household_id=ticket.household_id for share;
+      if not found then raise exception 'Access denied' using errcode='42501'; end if;
+    end if;
+    insert into menu_private.devices(token_hash, household_id, slot, name)
+      values(device_hash, ticket.household_id, ticket.slot, left(trim(p_data->>'name'),48))
+      returning * into device;
+    perform menu_private.ping(device.household_id);
+  end if;
+  if device.id is null or device.revoked_at is not null then
+    raise exception 'Access denied' using errcode='42501';
+  end if;
+
+  if p_action in ('connect','session') then
+    return jsonb_build_object('id',device.id,'slot',device.slot,'household',device.household_id,
+      'name',device.name,'topic',(select h.topic from menu_private.homes h where h.household_id=device.household_id),
+      'recovery',exists(select 1 from menu_private.codes c where c.household_id=device.household_id
+        and c.slot=device.slot and c.kind='backup' and c.expires_at > clock_timestamp()));
+  elsif p_action='devices' then
+    return jsonb_build_object('devices',(select jsonb_agg(jsonb_build_object('id',d.id,
+      'slot',d.slot,'name',d.name,'created',d.created_at) order by d.created_at)
+      from menu_private.devices d where d.household_id=device.household_id and d.revoked_at is null));
+  elsif p_action in ('revoke','logout') then
+    target_id := case when p_action='logout' then device.id else (p_data->>'id')::uuid end;
+    update menu_private.devices d set revoked_at=clock_timestamp()
+      where d.id=target_id and d.household_id=device.household_id and d.revoked_at is null;
+    if not found then raise exception 'Device not found' using errcode='22023'; end if;
+    delete from menu_private.codes c where c.issuer=target_id and c.kind='invite';
+    perform menu_private.ping(device.household_id);
+    return jsonb_build_object('ok',true);
+  elsif p_action='cancel' then
+    delete from menu_private.codes c where c.issuer=device.id and c.kind='invite';
+    return jsonb_build_object('ok',true);
+  elsif p_action in ('backup','invite') then
+    if coalesce(p_data->>'hash','') !~ '^[0-9a-f]{64}$' then
+      raise exception 'Invalid digest' using errcode='22023';
+    end if;
+    new_hash := decode(p_data->>'hash','hex');
+    perform 1 from menu_private.homes h where h.household_id=device.household_id for update;
+    if p_action='invite' then
+      person := (p_data->>'slot')::smallint;
+      if person is null or person not in (1,2) then raise exception 'Invalid slot' using errcode='22023'; end if;
+      delete from menu_private.codes c where c.kind='invite' and c.issuer=device.id;
+      deadline := clock_timestamp()+interval '5 minutes';
+    else
+      person := device.slot;
+      delete from menu_private.codes c where c.kind='backup'
+        and c.household_id=device.household_id and c.slot=person;
+      deadline := 'infinity'::timestamptz;
+    end if;
+    insert into menu_private.codes(code_hash,household_id,slot,kind,issuer,expires_at)
+      values(new_hash,device.household_id,person,p_action,device.id,deadline);
+    return jsonb_build_object('ok',true,'expires',deadline);
+  elsif p_action='read' then
+    return (select jsonb_build_object('revision',s.revision,'state',s.state)
+      from public.menu_app_state s where s.id=device.household_id);
+  elsif p_action in ('save','check') then
+    p_expected_revision := (p_data->>'revision')::bigint;
+    p_operation_id := (p_data->>'operation')::uuid;
+    if p_action='check' then
+      p_ingredient_id := p_data->>'ingredient';
+      if p_ingredient_id is null or jsonb_typeof(p_data->'checked') is distinct from 'boolean' then
+        raise exception 'Invalid shopping action' using errcode='22023';
+      end if;
+      p_checked := (p_data->>'checked')::boolean;
+    else
+      p_state := p_data->'state';
+    end if;
+  else
+    raise exception 'Unsupported operation' using errcode='22023';
   end if;
 
   if p_expected_revision is null or p_expected_revision < 0 or p_operation_id is null then
@@ -107,11 +226,11 @@ begin
   end if;
 
   select state, revision into strict current_state, current_revision
-    from public.menu_app_state where id = p_household_id for update;
+    from public.menu_app_state where id = device.household_id for update;
 
   if exists (
     select 1 from menu_private.applied_operations
-    where household_id = p_household_id and user_id = member_id and operation_id = p_operation_id
+    where household_id = device.household_id and slot = device.slot and operation_id = p_operation_id
   ) then
     result := 'duplicate';
   elsif current_revision <> p_expected_revision then
@@ -150,51 +269,25 @@ begin
 
     update public.menu_app_state
        set state = p_state, revision = current_revision + 1, updated_at = clock_timestamp()
-       where id = p_household_id
+       where id = device.household_id
        returning state, revision into strict current_state, current_revision;
-    insert into menu_private.applied_operations (household_id, user_id, operation_id)
-      values (p_household_id, member_id, p_operation_id);
+    insert into menu_private.applied_operations (household_id, slot, operation_id)
+      values (device.household_id, device.slot, p_operation_id);
+    perform menu_private.ping(device.household_id);
     result := 'applied';
   end if;
 
   return jsonb_build_object('status', result, 'revision', current_revision, 'state', current_state);
 end $$;
 
-create or replace function public.menu_save(
-  p_household_id text, p_expected_revision bigint, p_operation_id uuid, p_state jsonb
-) returns jsonb
-language sql volatile security invoker set search_path = ''
-as $$
-  select menu_private.write_state(p_household_id, p_expected_revision, p_operation_id, p_state, null, null)
+create or replace function public.menu_device(p_device text, p_action text, p_data jsonb default '{}'::jsonb)
+returns jsonb language sql volatile security invoker set search_path = '' as $$
+  select menu_private.dispatch(p_device, p_action, p_data)
 $$;
 
-create or replace function public.menu_check_item(
-  p_household_id text, p_expected_revision bigint, p_operation_id uuid,
-  p_ingredient_id text, p_checked boolean
-) returns jsonb
-language sql volatile security invoker set search_path = ''
-as $$
-  select menu_private.write_state(p_household_id, p_expected_revision, p_operation_id, null, p_ingredient_id, p_checked)
-$$;
-
-revoke all on function public.menu_save(text, bigint, uuid, jsonb),
-  public.menu_check_item(text, bigint, uuid, text, boolean),
-  menu_private.write_state(text, bigint, uuid, jsonb, text, boolean)
+revoke all on function public.menu_device(text,text,jsonb), menu_private.dispatch(text,text,jsonb)
   from public, anon, authenticated, service_role;
-grant usage on schema menu_private to authenticated;
-grant execute on function public.menu_save(text, bigint, uuid, jsonb),
-  public.menu_check_item(text, bigint, uuid, text, boolean),
-  menu_private.write_state(text, bigint, uuid, jsonb, text, boolean) to authenticated;
-
-do $$
-begin
-  if exists (select 1 from pg_catalog.pg_publication where pubname = 'supabase_realtime')
-    and not exists (
-      select 1 from pg_catalog.pg_publication_tables
-      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'menu_app_state'
-    ) then
-      alter publication supabase_realtime add table public.menu_app_state;
-  end if;
-end $$;
+grant usage on schema menu_private to anon;
+grant execute on function public.menu_device(text,text,jsonb), menu_private.dispatch(text,text,jsonb) to anon;
 notify pgrst, 'reload schema';
 commit;
