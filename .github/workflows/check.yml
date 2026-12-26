@@ -1,6 +1,7 @@
 name: Menu checks
 
 on:
+  workflow_call:
   push:
     branches: [codex/menu-fixes-01-05]
   pull_request:
@@ -25,10 +26,13 @@ jobs:
       - run: npm run lint
       - run: npm run build
   database:
+    strategy:
+      matrix:
+        postgres: [16, 17]
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_DB: menu_test
           POSTGRES_PASSWORD: disposable-local-test
@@ -44,6 +48,4 @@ jobs:
       - name: Check migration twice, grants, row policies and replay
         env:
           PGPASSWORD: disposable-local-test
-        run: |
-          psql -X -h 127.0.0.1 -U postgres -d menu_test -v ON_ERROR_STOP=1 \
-            -f supabase/test-bootstrap.sql -f supabase/schema.sql -f supabase/schema.sql -f supabase/test.sql
+        run: bash scripts/check-migration.sh
