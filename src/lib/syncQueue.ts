@@ -133,6 +133,7 @@ export class SyncQueue {
   }
 
   get = () => this.view
+  hasSnapshot = () => this.journal.revision !== null
   listen = (fn: () => void) => {
     this.listeners.add(fn)
     return () => { this.listeners.delete(fn) }

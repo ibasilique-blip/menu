@@ -157,6 +157,18 @@ function Menu({ account }: { account: Account }) {
     ) } })
   }
 
+  if (!queue.hasSnapshot()) return (
+    <main className="mx-auto grid max-w-md gap-4 px-5 py-12">
+      <h1 className="serif text-3xl">Меню на неделю</h1>
+      <p role="status">{message || 'Загружаем общее меню…'}</p>
+      {syncStatus !== 'syncing' && <>
+        <p>Для первой загрузки нужна сеть. Сохранённые данные остаются на месте.</p>
+        <button className="min-h-12 rounded-full bg-[var(--green)] text-white" onClick={() => void queue.refresh()}>Повторить</button>
+      </>}
+      {conflicts.length > 0 && <ConflictDialog conflicts={conflicts} message={message} onResolve={queue.resolve} />}
+    </main>
+  )
+
   return (
     <div className="app-shell">
       <header className="sticky top-0 z-20 border-b border-[var(--line)] bg-[color:var(--stone)]/95 px-4 py-3 backdrop-blur-sm">

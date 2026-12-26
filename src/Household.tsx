@@ -133,6 +133,10 @@ export default function Household({ children }: { children: (account: Account) =
     function reset() { if (alive) { setError(''); setActive(null) } }
     function sync(e: StorageEvent) {
       if (!e.key || e.key === deviceKey) {
+        // The connecting tab saves its token before POST. Other tabs must
+        // not probe or clear that pending token before the server commits.
+        const binding = readBinding()
+        if (binding && !binding.session) return
         reset()
         void restore()
       }

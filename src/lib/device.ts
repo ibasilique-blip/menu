@@ -43,7 +43,7 @@ export async function request(token: string, action: Action, data: object = {}):
       .rpc('menu_device', { p_device: token, p_action: action, p_data: data })
       .abortSignal(AbortSignal.timeout(12_000))
     if (error?.code === '42501') {
-      if (action !== 'connect') clearBinding(token)
+      if (action !== 'connect' && (action !== 'session' || readBinding()?.session)) clearBinding(token)
       throw new Denied(action === 'connect'
         ? 'Код недействителен, истёк или уже использован. Получите новый QR-код или введите резервный ключ.'
         : 'Доступ с этого устройства закрыт.')
@@ -74,7 +74,8 @@ export function remember(token: string, result: unknown) {
   const session = sessionOf(result)
   if (readBinding()?.token !== token) throw new Denied('Вы уже вошли в другой вкладке.')
   const binding = { token, session }
-  localStorage.setItem(deviceKey, JSON.stringify(binding))
+  const raw = JSON.stringify(binding)
+  if (localStorage.getItem(deviceKey) !== raw) localStorage.setItem(deviceKey, raw)
   return binding
 }
 
