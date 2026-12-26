@@ -48,6 +48,9 @@ export async function request(token: string, action: Action, data: object = {}):
         ? 'Код недействителен, истёк или уже использован. Получите новый QR-код или введите резервный ключ.'
         : 'Доступ с этого устройства закрыт.')
     }
+    if (action === 'logout' && error?.code === '22023') {
+      throw new Error('Перед выходом с последнего устройства создайте резервный ключ.')
+    }
     if (status === 0 || status >= 500) throw new NetworkError(offline)
     if (error || value == null) throw new Error('Не удалось выполнить действие. Обновите страницу и повторите.')
     if (readBinding()?.token !== token) throw new Denied('Профиль изменился в другой вкладке.')

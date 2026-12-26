@@ -88,7 +88,7 @@ function Recovery({ account }: { account: Account }) {
     <p>Перед повторной загрузкой мы отложим локальную очередь отдельно. Общая запись не изменится.</p>
     <button className={button} onClick={() => recover(true)}>Открыть копию до импорта</button>
     <button className={button} onClick={() => recover(false)}>Заново получить общее меню</button>
-    <button className="min-h-11" onClick={() => void account.signOut().catch(() => setMessage("Для выхода нужна сеть."))}>Выйти</button>
+    <button className="min-h-11" onClick={() => void account.signOut().catch(e => setMessage(e instanceof Error ? e.message : 'Для выхода нужна сеть.'))}>Выйти</button>
     {message && <p role="alert">{message}</p>}
   </Panel>
 }
@@ -115,7 +115,10 @@ export default function Household({ children }: { children: (account: Account) =
         const { token, session } = cached
         try {
           const response = await request(token, 'session')
-          if (alive) setActive(remember(token, response))
+          if (alive) {
+            initialCode = null
+            setActive(remember(token, response))
+          }
         } catch (e) {
           if (!alive) return
           if (e instanceof Denied) setActive(null)

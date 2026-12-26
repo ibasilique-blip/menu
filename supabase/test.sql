@@ -40,8 +40,12 @@ begin
   end loop;
 end $$;
 
-insert into menu_private.codes(code_hash,household_id,slot,kind,expires_at)
-  values (sha256(convert_to(repeat('a',48),'UTF8')),'default',1,'bootstrap',now()+interval '1 day');
+do $$
+begin
+  if (select count(*) from menu_private.codes where kind='bootstrap')<>1 then
+    raise exception 'Exactly one bootstrap required after repeated migrations';
+  end if;
+end $$;
 
 set local role anon;
 do $$
@@ -79,6 +83,10 @@ begin
      or (first_login->>'id')::uuid is null or nullif(first_login->>'topic','') is null then
     raise exception 'Bootstrap did not open profile 1';
   end if;
+  begin
+    perform public.menu_device(phone,'logout');
+    raise exception 'Last phone signed out without recovery';
+  exception when invalid_parameter_value then null; end;
   response := public.menu_device(phone,'connect',start_data);
   if response->>'id' is distinct from first_login->>'id'
      or public.menu_device(phone,'session')->>'id' is distinct from first_login->>'id' then
@@ -219,7 +227,13 @@ begin
   end if;
   perform public.menu_device(tablet,'invite',jsonb_build_object(
     'slot',1,'hash',encode(sha256(convert_to(repeat('4',48),'UTF8')),'hex')));
+  perform public.menu_device(tablet,'backup',jsonb_build_object(
+    'hash',encode(sha256(convert_to(repeat('7',48),'UTF8')),'hex')));
   perform public.menu_device(b,'revoke',jsonb_build_object('id',response->>'id'));
+  begin
+    perform public.menu_device(repeat('9',64),'connect',jsonb_build_object('code',repeat('7',48),'name','Too late'));
+    raise exception 'Backup issued by a revoked device accepted';
+  exception when insufficient_privilege then null; end;
   begin
     perform public.menu_device(repeat('9',64),'connect',jsonb_build_object('code',repeat('4',48),'name','Too late'));
     raise exception 'Unused QR of a revoked device accepted';

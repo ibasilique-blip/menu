@@ -70,7 +70,8 @@ function readRecovery(key: string) {
   }
 }
 
-export function MenuSettings({ account, state, queue, onClose, onApplied }: {
+export function MenuSettings({ account, state, queue, onClose, onApplied, openAccess }: {
+  openAccess: boolean
   account: Account
   state: PersistedState
   queue: SyncQueue
@@ -83,7 +84,7 @@ export function MenuSettings({ account, state, queue, onClose, onApplied }: {
   const [recovery] = useState(() => readRecovery(restoreKey))
   const [preview, setPreview] = useState<Preview | null>(recovery.preview)
   const [error, setError] = useState(recovery.error)
-  const [access, setAccess] = useState(false)
+  const [access, setAccess] = useState(openAccess)
   const [reading, setReading] = useState(false)
   const changes = preview ? compareMenus(state, preview.next) : []
 

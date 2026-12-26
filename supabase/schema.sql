@@ -173,6 +173,20 @@ begin
       from menu_private.devices d where d.household_id=device.household_id and d.revoked_at is null));
   elsif p_action in ('revoke','logout') then
     target_id := case when p_action='logout' then device.id else (p_data->>'id')::uuid end;
+    -- Serialize disconnects, including simultaneous logout on both phones.
+    perform 1 from menu_private.homes h where h.household_id=device.household_id for update;
+    if target_id=device.id and p_action='revoke' then
+      raise exception 'Use logout for this device' using errcode='22023';
+    end if;
+    if target_id=device.id and not exists (
+      select 1 from menu_private.devices d where d.household_id=device.household_id
+        and d.id<>device.id and d.revoked_at is null
+    ) and not exists (
+      select 1 from menu_private.codes c where c.household_id=device.household_id
+        and c.slot=device.slot and c.kind='backup' and c.expires_at>clock_timestamp()
+    ) then
+      raise exception 'Last device needs recovery' using errcode='22023';
+    end if;
     update menu_private.devices d set revoked_at=clock_timestamp()
       where d.id=target_id and d.household_id=device.household_id and d.revoked_at is null;
     if not found then raise exception 'Device not found' using errcode='22023'; end if;
@@ -289,5 +303,25 @@ revoke all on function public.menu_device(text,text,jsonb), menu_private.dispatc
   from public, anon, authenticated, service_role;
 grant usage on schema menu_private to anon;
 grant execute on function public.menu_device(text,text,jsonb), menu_private.dispatch(text,text,jsonb) to anon;
+-- Atomically provision the first phone and verify that the source row is
+-- byte-for-byte equivalent as JSONB before the initial access switch commits.
+-- This setting contains the digest only. Never put a live secret in SQL.
+do $$
+declare boot text := current_setting('menu.bootstrap_hash',true);
+begin
+  if not exists (select 1 from menu_private.devices where household_id='default')
+    and not exists (select 1 from menu_private.codes where household_id='default'
+         and kind='bootstrap' and expires_at > clock_timestamp()) then
+    if boot is null or boot !~ '^[0-9a-f]{64}$' then
+      raise exception 'Missing first-device digest. Read supabase/README.md before cutover.';
+    end if;
+    if exists (
+      select 1 from public.menu_app_state s join menu_private.pre_auth_backup b on b.household_id=s.id
+      where s.id='default' and (s.state<>b.state or s.updated_at<>b.updated_at or s.revision<>b.revision)
+    ) then raise exception 'Source and protected backup differ'; end if;
+    insert into menu_private.codes(code_hash, household_id, slot, kind, expires_at)
+      values (decode(boot,'hex'),'default',1,'bootstrap',clock_timestamp()+interval '48 hours');
+  end if;
+end $$;
 notify pgrst, 'reload schema';
 commit;

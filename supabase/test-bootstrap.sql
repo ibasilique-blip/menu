@@ -38,4 +38,6 @@ create policy menu_app_state_anon_all on public.menu_app_state
 insert into public.menu_app_state(id, state, updated_at)
   values ('default', '{"week":null,"leftovers":[],"checkedShopping":[],"budgetCap":5000}',
           '2026-12-01 00:00:00+00');
+-- No actual invitations here. Both schema runs share this test session.
+select set_config('menu.bootstrap_hash',encode(sha256(convert_to(repeat('a',48),'UTF8')),'hex'),false);
 commit;

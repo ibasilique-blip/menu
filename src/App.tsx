@@ -85,9 +85,22 @@ export default function App() {
 
 function Menu({ account }: { account: Account }) {
   const { state, status: syncStatus, queue, message, conflicts, pending } = useCloudSync(account.storageKey, account.token, account.topic)
+  // The two phones may show different portions while editing the same menu.
+  // Keep the original exported personView intact for older JSON copies.
+  const viewKey = account.storageKey + ':view'
+  const [view, selectView] = useState<PersonView>(() => {
+    const stored = localStorage.getItem(viewKey)
+    return stored === 'batch' || stored === 'girlfriend' || stored === 'dmitriy' ? stored
+      : account.slot === 1 ? 'dmitriy' : 'girlfriend'
+  })
+  function changeView(next: PersonView) {
+    selectView(next)
+    try { localStorage.setItem(viewKey, next) } catch { setToast('Порция изменена до закрытия вкладки') }
+  }
   const [tab, setTab] = useState<Tab>('menu')
   const [open, setOpen] = useState<OpenRecipe | null>(null)
   const [cook, setCook] = useState<string | null>(null)
+  const [openAccess, setOpenAccess] = useState(false)
   const [settings, setSettings] = useState(() => !!localStorage.getItem(account.storageKey + ':restore'))
   const [swapTarget, setSwapTarget] = useState<{ ingredientId: string } | null>(null)
   const [dishSwap, setDishSwap] = useState<{ dayId: string; offset: number } | null>(null)
@@ -158,7 +171,7 @@ function Menu({ account }: { account: Account }) {
               type="button"
               className="grid h-11 w-11 place-items-center rounded-full border border-[var(--line)] bg-[var(--paper)]"
               aria-label="Настройки"
-              onClick={() => setSettings(true)}
+              onClick={() => { setOpenAccess(false); setSettings(true) }}
             >
               <Settings size={20} />
             </button>
@@ -173,12 +186,18 @@ function Menu({ account }: { account: Account }) {
       </header>
 
       <main className="mx-auto max-w-5xl px-4 py-4">
+        {!account.recovery && tab === 'menu' && (
+          <button type="button" onClick={() => { setOpenAccess(true); setSettings(true) }}
+            className="mb-3 min-h-12 w-full rounded-2xl bg-[var(--green-soft)] px-4 py-3 text-left text-sm text-[var(--green-deep)]">
+            <strong>Сохраните резервный ключ</strong> · Он вернёт доступ, если вы выйдете на обоих телефонах.
+          </button>
+        )}
         <LegacyNotice state={state} queue={queue} ready={syncStatus === 'synced'} />
         {tab === 'menu' && (
           <MenuScreen
-            state={state}
+            state={{ ...state, personView: view }}
             groceryTotal={groceryTotal}
-            onView={(personView) => patch({ personView })}
+            onView={changeView}
             onBudget={(budgetLimited) => patch({ budgetLimited })}
             onCap={(budgetCap) => patch({ budgetCap }, 'debounced')}
             onIronFocus={(ironFocus) => {
@@ -325,7 +344,7 @@ function Menu({ account }: { account: Account }) {
           recipe={activeRecipe}
           day={activeDay}
           kind={open.kind}
-          view={state.personView}
+          view={view}
           selection={selection}
           onRestore={() => {
             if (!activeDay) return
@@ -351,7 +370,7 @@ function Menu({ account }: { account: Account }) {
             if (!patch({ week: assignDaySalad(week, open.dayId, saladId) })) return
             setToast('Салат поставлен в меню')
           }}
-          onView={(personView) => patch({ personView })}
+          onView={changeView}
           onCook={() => setCook(cookingKey)}
           onRate={(person, value) => {
             const current = state.ratings[activeRecipe.id] ?? {}
@@ -427,6 +446,7 @@ function Menu({ account }: { account: Account }) {
 
       {settings && (
         <MenuSettings
+          openAccess={openAccess}
           account={account}
           state={state}
           queue={queue}
