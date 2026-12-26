@@ -25,6 +25,8 @@ jobs:
       - run: npm test
       - run: npm run lint
       - run: npm run build
+      - name: Check cancel, confirm and restore in Chrome
+        run: node --import ./scripts/register-tests.mjs scripts/check-preview.mjs
   database:
     strategy:
       matrix:
