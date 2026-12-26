@@ -2,8 +2,8 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { cloudTransport, subscribeRemoteState } from './cloudSync'
 import { SyncQueue } from './syncQueue'
 
-export function useCloudSync(key: string, household: string) {
-  const [queue] = useState(() => new SyncQueue(key, localStorage, cloudTransport(household)))
+export function useCloudSync(key: string, token: string, topic: string) {
+  const [queue] = useState(() => new SyncQueue(key, localStorage, cloudTransport(token)))
   const sync = useSyncExternalStore(queue.listen, queue.get)
 
   useEffect(() => {
@@ -12,7 +12,7 @@ export function useCloudSync(key: string, household: string) {
     const timer = window.setInterval(refresh, 20_000)
     let unsubscribe: (() => void) | undefined
     try {
-      unsubscribe = subscribeRemoteState(household, refresh)
+      unsubscribe = subscribeRemoteState(topic, refresh)
     } catch {
       // Polling and explicit refresh continue without Realtime.
     }
@@ -29,7 +29,7 @@ export function useCloudSync(key: string, household: string) {
       window.removeEventListener('focus', refresh)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [household, queue])
+  }, [topic, queue])
 
   return { ...sync, queue }
 }

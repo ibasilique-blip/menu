@@ -7,16 +7,14 @@ export const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim() || DEFAULT
 export const SUPABASE_PUBLISHABLE_KEY =
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() || DEFAULT_SUPABASE_PUBLISHABLE_KEY
 
-export const MENU_STATE_TABLE = 'menu_app_state'
-
 let client: SupabaseClient | null = null
 
 export function getSupabaseClient(): SupabaseClient {
   if (!client) {
     client = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
       auth: {
-        persistSession: true,
-        autoRefreshToken: true,
+        persistSession: false,
+        autoRefreshToken: false,
         detectSessionInUrl: false,
       },
       realtime: {

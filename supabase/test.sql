@@ -26,6 +26,11 @@ begin
       and permissive = 'PERMISSIVE' and roles && array['anon','authenticated','public']::name[]
   ) then raise exception 'Unexpected permissive policy after migration'; end if;
 
+  if exists (
+    select 1 from pg_publication_tables where pubname = 'supabase_realtime'
+      and schemaname = 'public' and tablename = 'menu_app_state'
+  ) then raise exception 'Raw household data is still published'; end if;
+
   foreach client in array array['anon','authenticated']::name[] loop
     if exists (
       select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -88,8 +93,12 @@ begin
       'slot',3,'hash',encode(sha256(convert_to(repeat('7',48),'UTF8')),'hex')));
     raise exception 'A third profile was allowed';
   exception when invalid_parameter_value or insufficient_privilege or check_violation then null; end;
-  perform public.menu_device(phone,'invite',jsonb_build_object(
+  response := public.menu_device(phone,'invite',jsonb_build_object(
     'slot',2,'hash',encode(sha256(convert_to(repeat('e',48),'UTF8')),'hex')));
+  if (response->>'expires')::timestamptz is null or (response->>'expires')::timestamptz
+      not between clock_timestamp() + interval '4 minutes 55 seconds' and clock_timestamp() + interval '5 minutes' then
+    raise exception 'Incorrect lifetime for invite';
+  end if;
 end $$;
 
 -- Simulate an expired QR without sleeping.
@@ -208,7 +217,13 @@ begin
   if response->>'slot' is distinct from '1' or public.menu_device(a,'session')->>'slot' is distinct from '1' then
     raise exception 'Additional device replaced the original session';
   end if;
+  perform public.menu_device(tablet,'invite',jsonb_build_object(
+    'slot',1,'hash',encode(sha256(convert_to(repeat('4',48),'UTF8')),'hex')));
   perform public.menu_device(b,'revoke',jsonb_build_object('id',response->>'id'));
+  begin
+    perform public.menu_device(repeat('9',64),'connect',jsonb_build_object('code',repeat('4',48),'name','Too late'));
+    raise exception 'Unused QR of a revoked device accepted';
+  exception when insufficient_privilege then null; end;
   begin
     perform public.menu_device(tablet,'read');
     raise exception 'Revoked device can still read';
@@ -280,7 +295,8 @@ end $$;
 reset role;
 do $$
 begin
-  if (select revision from public.menu_app_state where id = 'default') is distinct from 4
+  if (select count(*) from menu_private.applied_operations) <> 4
+     or (select revision from public.menu_app_state where id = 'default') is distinct from 4
      or (select state ->> 'budgetCap' from menu_private.pre_auth_backup
          where household_id = 'default') is distinct from '5000' then
     raise exception 'Revision or backup integrity failed';

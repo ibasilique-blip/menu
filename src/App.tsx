@@ -66,6 +66,7 @@ import {
   type ShoppingLine,
 } from './lib/shopping'
 import { leftoverPresetState, type PersistedState } from './lib/storage'
+import LegacyNotice from './LegacyNotice'
 import Household, { type Account } from './Household'
 import { MenuSettings, ConflictDialog } from './MenuSettings'
 import type { SyncStatus } from './lib/cloudSync'
@@ -83,7 +84,7 @@ export default function App() {
 }
 
 function Menu({ account }: { account: Account }) {
-  const { state, status: syncStatus, queue, message, conflicts, pending } = useCloudSync(account.storageKey, account.household)
+  const { state, status: syncStatus, queue, message, conflicts, pending } = useCloudSync(account.storageKey, account.token, account.topic)
   const [tab, setTab] = useState<Tab>('menu')
   const [open, setOpen] = useState<OpenRecipe | null>(null)
   const [cook, setCook] = useState<string | null>(null)
@@ -172,6 +173,7 @@ function Menu({ account }: { account: Account }) {
       </header>
 
       <main className="mx-auto max-w-5xl px-4 py-4">
+        <LegacyNotice state={state} queue={queue} ready={syncStatus === 'synced'} />
         {tab === 'menu' && (
           <MenuScreen
             state={state}

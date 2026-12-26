@@ -1,9 +1,10 @@
 import { Component, useEffect, useState, type ReactNode } from 'react'
-import type { User } from '@supabase/supabase-js'
-import { getSupabaseClient, SUPABASE_URL } from './lib/supabaseClient'
-import { importState, STORAGE_KEY } from './lib/storage'
+import { importState } from './lib/storage'
+import { changed, clearBinding, connect, Denied, deviceKey, NetworkError, queueKey, readBinding, remember, request, type Session } from './lib/device'
+import { consumeFragment, parseCode } from './lib/accessKeys'
 
-export type Account = { household: string; storageKey: string; email: string; signOut: () => void }
+export type Account = Session & { storageKey: string; token: string; signOut: () => Promise<void>; check: () => Promise<void> }
+type Active = { token: string; session: Session }
 
 const button = 'min-h-12 rounded-full bg-[var(--green)] px-5 text-white disabled:opacity-60'
 const input = 'mt-1 min-h-12 w-full rounded-xl border border-[var(--line)] bg-white px-3'
@@ -14,31 +15,51 @@ function Panel({ children }: { children: ReactNode }) {
   </main>
 }
 
-function SignIn() {
+let initialCode = consumeFragment(location, history)
+
+function Pair({ onConnected }: { onConnected: (binding: Active) => void }) {
+  const [ticket, setTicket] = useState(initialCode)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const device = /iPhone|iPad|Android|Macintosh|Windows/.exec(navigator.userAgent)?.[0] ?? 'Браузер'
+
   return <Panel>
-    <p>Войдите в свою учётную запись, чтобы открыть общее меню.</p>
-    <form className="grid gap-4" onSubmit={async event => {
-      event.preventDefault()
+    <h2 className="serif text-2xl">{ticket ? 'Подключить устройство' : 'Войти в свой профиль'}</h2>
+    <p>{ticket ? 'Приглашение получено. Подтвердите вход на этом устройстве.'
+      : 'Откройте камеру телефона и наведите её на QR-код в настройках второго устройства. Или введите ключ ниже.'}</p>
+    <form className="grid gap-4" onSubmit={async e => {
+      e.preventDefault()
       if (busy) return
-      const fields = new FormData(event.currentTarget)
+      const fields = new FormData(e.currentTarget)
+      const code = ticket ?? parseCode(String(fields.get('code')))
+      const name = String(fields.get('name')).trim()
+      if (!code || !name) { setError('Проверьте код и название устройства.'); return }
       setBusy(true)
       setError('')
       try {
-        const { error } = await getSupabaseClient().auth.signInWithPassword({
-          email: String(fields.get('email')).trim(), password: String(fields.get('password')),
-        })
-        if (error) setError('Не получилось войти. Проверьте почту, пароль и подключение.')
-      } catch {
-        setError('Проверьте подключение и повторите вход.')
-      } finally { setBusy(false) }
+        const binding = await connect(code, name)
+        initialCode = null
+        onConnected(binding)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Не удалось подключиться.')
+        setBusy(false)
+      }
     }}>
-      <label>Электронная почта<input className={input} type="email" required autoComplete="username" name="email" /></label>
-      <label>Пароль<input className={input} type="password" required autoComplete="current-password" name="password" /></label>
+      {!ticket && <label>Приглашение или резервный ключ
+        <input name="code" className={input} required type="password" autoComplete="off" spellCheck={false} maxLength={96} />
+      </label>}
+      <label>Название устройства
+        <input name="name" className={input} required maxLength={48} defaultValue={device} autoComplete="off" />
+      </label>
       {error && <p role="alert">{error}</p>}
-      <button className={button} disabled={busy}>{busy ? 'Входим…' : 'Войти'}</button>
+      <button disabled={busy} className={button}>{busy ? 'Подключаем…' : 'Войти'}</button>
+      {ticket && <button type="button" disabled={busy} className="min-h-11" onClick={() => {
+        initialCode = null
+        setTicket(null)
+        setError('')
+      }}>Ввести другой код</button>}
     </form>
+    <p className="text-sm text-[var(--ink-soft)]">Для первого входа используйте личное приглашение владельца меню. Открывайте его только на своём устройстве.</p>
   </Panel>
 }
 
@@ -67,7 +88,7 @@ function Recovery({ account }: { account: Account }) {
     <p>Перед повторной загрузкой мы отложим локальную очередь отдельно. Общая запись не изменится.</p>
     <button className={button} onClick={() => recover(true)}>Открыть копию до импорта</button>
     <button className={button} onClick={() => recover(false)}>Заново получить общее меню</button>
-    <button className="min-h-11" onClick={account.signOut}>Выйти</button>
+    <button className="min-h-11" onClick={() => void account.signOut().catch(() => setMessage("Для выхода нужна сеть."))}>Выйти</button>
     {message && <p role="alert">{message}</p>}
   </Panel>
 }
@@ -80,78 +101,74 @@ class RecoveryBoundary extends Component<{ account: Account; children: ReactNode
   }
 }
 
-function Membership({ user, children }: { user: User; children: (account: Account) => ReactNode }) {
-  const [home, setHome] = useState('')
-  const [message, setMessage] = useState('')
+export default function Household({ children }: { children: (account: Account) => ReactNode }) {
+  const [active, setActive] = useState<Active | null>()
+  const [error, setError] = useState('')
   const [attempt, retry] = useState(0)
-  const prefix = `${STORAGE_KEY}:private:${new URL(SUPABASE_URL).host}:${user.id}`
-  const last = prefix + ':membership'
+
   useEffect(() => {
     let alive = true
-    let request = 0
-    const verify = async () => {
-      const current = ++request
+    async function restore() {
       try {
-        if (!navigator.onLine) throw new Error('Нет связи')
-        const { data, error, status } = await getSupabaseClient().from('menu_household_members')
-          .select('household_id').eq('user_id', user.id).maybeSingle()
-        if (!alive || request !== current) return
-        if (error && status === 0) throw error
-        if (error || !data?.household_id) {
-          setHome('')
-          setMessage(error ? 'Не удалось проверить доступ к дому. Повторите вход.' : 'Учётная запись пока не подключена к дому.')
-          localStorage.removeItem(last)
-          return
+        const cached = readBinding()
+        if (!cached) { setActive(null); return }
+        const { token, session } = cached
+        try {
+          const response = await request(token, 'session')
+          if (alive) setActive(remember(token, response))
+        } catch (e) {
+          if (!alive) return
+          if (e instanceof Denied) setActive(null)
+          else if (e instanceof NetworkError && session && localStorage.getItem(queueKey(session))) {
+            setActive({ token, session })
+          } else throw e
         }
-        localStorage.setItem(last, data.household_id)
-        setHome(data.household_id)
-        setMessage('')
-      } catch {
-        if (!alive || request !== current) return
-        let cached: string | null = null
-        try { cached = localStorage.getItem(last) } catch { /* storage unavailable */ }
-        // A remembered membership is only a key to this account’s local cache.
-        // All network requests still require a live session and pass RLS.
-        if (cached) setHome(cached)
-        else setMessage('Для первого входа нужны подключение к сети и доступ к хранилищу браузера.')
+      } catch (e) {
+        if (alive) setError(e instanceof Error ? e.message : 'Браузер не сохранил данные входа.')
       }
     }
-    void verify()
-    window.addEventListener('online', verify)
-    window.addEventListener('focus', verify)
+    function reset() { if (alive) { setError(''); setActive(null) } }
+    function sync(e: StorageEvent) {
+      if (!e.key || e.key === deviceKey) {
+        reset()
+        void restore()
+      }
+    }
+    function invite() {
+      const code = consumeFragment(location, history)
+      if (code && !readBinding()?.session) {
+        initialCode = code
+        retry(i => i + 1)
+      }
+    }
+    window.addEventListener(changed, reset)
+    window.addEventListener('storage', sync)
+    window.addEventListener('hashchange', invite)
+    void restore()
     return () => {
       alive = false
-      window.removeEventListener('online', verify)
-      window.removeEventListener('focus', verify)
+      window.removeEventListener(changed, reset)
+      window.removeEventListener('storage', sync)
+      window.removeEventListener('hashchange', invite)
     }
-  }, [user.id, last, attempt])
+  }, [attempt])
 
-  async function signOut() {
-    const { error } = await getSupabaseClient().auth.signOut({ scope: 'local' })
-    if (error) {
-      setHome('')
-      setMessage('Не удалось завершить сеанс. Проверьте сеть и повторите выход.')
-    }
-  }
-
-  if (!home) return <Panel>
-    <p role="status">{message || 'Проверяем доступ к меню…'}</p>
-    {message && <button className={button} onClick={() => retry(v => v + 1)}>Повторить</button>}
-    <button className="min-h-11" onClick={signOut}>Выйти</button>
+  if (active === undefined) return <Panel>
+    <p role="status">{error || 'Открываем меню…'}</p>
+    {error && <button className={button} onClick={() => { setError(''); retry(v => v + 1) }}>Повторить</button>}
   </Panel>
-  const account = { household: home, storageKey: prefix + ':home:' + encodeURIComponent(home), email: user.email ?? '', signOut }
-  return <RecoveryBoundary key={account.storageKey} account={account}>{children(account)}</RecoveryBoundary>
-}
+  if (!active) return <Pair key={attempt} onConnected={setActive} />
 
-export default function Household({ children }: { children: (account: Account) => ReactNode }) {
-  const [user, setUser] = useState<User | null>()
-  useEffect(() => {
-    const { data } = getSupabaseClient().auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null)
-    })
-    return () => data.subscription.unsubscribe()
-  }, [])
-  if (user === undefined) return <Panel><p role="status">Открываем меню…</p></Panel>
-  if (!user) return <SignIn />
-  return <Membership key={user.id} user={user}>{children}</Membership>
+  const { session, token } = active
+  const account: Account = {
+    ...session, token, storageKey: queueKey(session),
+    async signOut() {
+      await request(token, 'logout')
+      clearBinding(token)
+    },
+    async check() {
+      setActive(remember(token, await request(token, 'session')))
+    },
+  }
+  return <RecoveryBoundary key={session.id} account={account}>{children(account)}</RecoveryBoundary>
 }

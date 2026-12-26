@@ -1,3 +1,5 @@
+import Devices from './Devices'
+import { profile } from './lib/accessKeys'
 import { useEffect, useRef, useState } from 'react'
 import type { Account } from './Household'
 import { compareMenus, type Difference } from './lib/menuDiff'
@@ -81,6 +83,7 @@ export function MenuSettings({ account, state, queue, onClose, onApplied }: {
   const [recovery] = useState(() => readRecovery(restoreKey))
   const [preview, setPreview] = useState<Preview | null>(recovery.preview)
   const [error, setError] = useState(recovery.error)
+  const [access, setAccess] = useState(false)
   const [reading, setReading] = useState(false)
   const changes = preview ? compareMenus(state, preview.next) : []
 
@@ -117,10 +120,10 @@ export function MenuSettings({ account, state, queue, onClose, onApplied }: {
   return <dialog ref={ref} className={dialog} aria-labelledby="settings-title" onCancel={close}>
     <div className="grid gap-3">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="serif text-2xl" id="settings-title">{preview?.title ?? 'Настройки'}</h2>
+        <h2 className="serif text-2xl" id="settings-title">{access ? 'Профили и устройства' : preview?.title ?? 'Настройки'}</h2>
         <button type="button" onClick={close} className="min-h-11 text-[var(--green)]">Закрыть</button>
       </div>
-      {preview ? <>
+      {access ? <Devices account={account} pending={queue.get().pending} onBack={() => setAccess(false)} /> : preview ? <>
         {changes.length ? <>
           <p>После синхронизации изменения увидят оба участника. Перед заменой сохраним текущую копию в этом браузере.</p>
           <Comparison changes={changes} right="После замены" />
@@ -128,8 +131,10 @@ export function MenuSettings({ account, state, queue, onClose, onApplied }: {
         </> : <p>Меню и настройки совпадают. Заменять данные не нужно.</p>}
         <button className={secondary} onClick={() => { setPreview(null); setError('') }}>Отмена</button>
       </> : <>
-        <p className="break-words text-sm">{account.email}</p>
-        <button className={primary} onClick={() => download(state)}>Скачать JSON</button>
+        <p className="break-words text-sm">{profile(account.slot)} · {account.name}</p>
+        <button className={primary} onClick={() => { setAccess(true); setError('') }}>QR-код и устройства</button>
+        {!account.recovery && <p className="text-sm">Откройте «QR-код и устройства» и сохраните личный резервный ключ.</p>}
+        <button className={secondary} onClick={() => download(state)}>Скачать JSON</button>
         <input type="file" accept=".json,application/json" ref={input} hidden onChange={e => {
           const file = e.currentTarget.files?.[0]
           e.currentTarget.value = ''
@@ -150,10 +155,6 @@ export function MenuSettings({ account, state, queue, onClose, onApplied }: {
           setError('')
           setPreview({ title: 'Исходное меню', next: defaultState })
         }}>Вернуть исходное меню</button>
-        <p className="text-sm text-[var(--ink-soft)]">
-          При выходе локальные данные остаются в браузере. Неотправленные правки дождутся следующего входа в эту же учётную запись.
-        </p>
-        <button className={secondary} onClick={account.signOut}>Выйти из аккаунта</button>
       </>}
       {error && <p role="alert" className="break-words text-[var(--terracotta)]">{error}</p>}
     </div>

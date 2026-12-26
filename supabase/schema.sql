@@ -176,7 +176,7 @@ begin
     update menu_private.devices d set revoked_at=clock_timestamp()
       where d.id=target_id and d.household_id=device.household_id and d.revoked_at is null;
     if not found then raise exception 'Device not found' using errcode='22023'; end if;
-    delete from menu_private.codes c where c.issuer=target_id and c.kind='invite';
+    delete from menu_private.codes c where c.issuer=target_id and (c.kind='invite' or (p_action='revoke' and c.kind='backup'));
     perform menu_private.ping(device.household_id);
     return jsonb_build_object('ok',true);
   elsif p_action='cancel' then
