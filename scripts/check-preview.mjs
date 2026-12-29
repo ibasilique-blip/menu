@@ -85,6 +85,23 @@ async function exercise(key, state) {
   await wait('saved choice and quantity', () => field()?.value === '320,5')
   await click('Закрыть без сохранения')
   await wait('cancel unchanged', () => !field() && meat()?.amount === 641)
+  await click('Изменить · Филе куриного бедра')
+  await click('По рецепту · 410 г')
+  await click('Сохранить')
+  await wait('default amount without losing choice', () => meat()?.toId === 'chicken-thigh' && meat().amount === undefined)
+  await click('Изменить · Филе куриного бедра')
+  const revert = () => [...document.querySelectorAll('dialog[open] button')].find(el => el.textContent.includes('Вернуть исходный продукт'))
+  await wait('original product button', revert)
+  revert().click()
+  await click('Сохранить')
+  await wait('reverted', () => !meat() && state.checkedShopping.includes('tomato'))
+  await click('Изменить · Соль')
+  await wait('quantity on note-only line', field)
+  typeQuantity('0')
+  await wait('invalid zero cannot save', () => button('Сохранить')?.disabled && field()?.getAttribute('aria-invalid') === 'true')
+  typeQuantity('0,4')
+  await click('Сохранить')
+  await wait('seasoning saved', () => state.week.days[0].mainSwaps.salt?.amount === 0.8 && !meat())
   doc.dataset.check = 'passed'
 }
 

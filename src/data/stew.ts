@@ -21,12 +21,12 @@ export function stewFor(swaps: Record<string, Swap>): Preparation {
   const first = grain ? 10 : 18
   const last = grain ? 12 : 15
   return {
-    title: name + ' с ' + vegetable + ', тимьяном и ' + side,
+    title: name + (veg === 'bell-pepper' ? ' со ' : ' с ') + vegetable + ', тимьяном и ' + side,
     cookTimeMin: 10 + (lean ? 0 : 7) + (squash ? 1 : 5) + first + last,
     steps: [
       { text: start + ', ' + prep + '. ' + name + ' без кожи и кости нарежьте кубиком 2 см.', timerMin: 10 },
       { text: 'В режиме «Жарка» разогрейте масло. ' + (lean
-        ? 'Филе пока оставьте в холодильнике.'
+        ? 'Филе добавьте на последнем этапе.'
         : 'Обжарьте кусочки бедра до лёгкой корочки.'), timerMin: lean ? undefined : 7 },
       { text: (squash ? 'Оставьте кабачок на конец тушения. ' : veg ? 'Обжарьте перец. ' : 'Обжарьте грибы до испарения влаги. ') +
         'Добавьте чеснок и тимьян, перемешайте.', timerMin: squash ? 1 : 5 },

@@ -183,12 +183,12 @@ export function plannedRecipe(recipe: Recipe, swaps: Record<string, Swap> = {}):
   const guide = preparationFor(recipe, swaps)
   if (!guide || !Object.values(swaps).some(s => s.toId || s.amount !== undefined)) return recipe
   const ingredients = resolveLines(recipe, swaps)
-  const protein = ingredients.find(line => line.role === 'protein')?.ingredientId
+  const protein = ingredients.find(line => line.role === 'protein' && line.swapped)?.ingredientId
   const proteinCategory = protein?.startsWith('chicken-') || protein?.startsWith('turkey-') ? 'poultry'
     : protein?.startsWith('beef-') ? 'beef'
     : protein && ['shrimp', 'squid', 'mussels'].includes(protein) ? 'seafood'
     : protein && ['tuna-can', 'tilapia', 'cod', 'hake', 'pollock', 'redfish', 'pike-perch', 'chum', 'pink-salmon'].includes(protein) ? 'fish'
-    : protein === 'chickpeas' && recipe.proteinCategory === 'fish' ? 'mixed'
+    : protein === 'chickpeas' && recipe.proteinCategory === 'fish' && !ingredients.some(line => line.ingredientId === 'tuna-can') ? 'mixed'
     : recipe.proteinCategory
   return { ...recipe, ...guide, note: guide.note, ingredients, proteinCategory }
 }

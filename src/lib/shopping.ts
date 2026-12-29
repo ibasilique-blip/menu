@@ -125,6 +125,17 @@ export function groupShopping(lines: ShoppingLine[]): { category: IngredientCate
   })).filter((group) => group.lines.length > 0)
 }
 
+/** A larger requirement can invalidate a checkmark or a chosen package.
+ * Keep all unaffected purchases, including packs that still cover the need. */
+export function purchasesToReview(before: ShoppingLine[], after: ShoppingLine[], checked: string[], overrides: Record<string, BuyOverride>) {
+  const previous = new Map(before.map(line => [line.ingredientId, line.toBuy]))
+  return after.filter(({ ingredientId: id, toBuy }) => {
+    if (toBuy <= (previous.get(id) ?? 0)) return false
+    const pack = overrides[id]
+    return pack ? buyAmountInIngredientUnit(id, pack) < toBuy : checked.includes(id)
+  })
+}
+
 export function shoppingTotal(lines: ShoppingLine[]): number {
   return lines.reduce((sum, line) => sum + line.cost, 0)
 }

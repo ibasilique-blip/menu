@@ -84,11 +84,11 @@ export default function IngredientSheet({ recipe, ingredientId, selection, onClo
               <button type="button" className="min-h-11 shrink-0 text-sm font-semibold text-[var(--green)] disabled:font-normal disabled:text-[var(--ink-soft)]"
                 disabled={input === auto} onClick={() => setInput(auto)}>По рецепту · {auto} {chosen.unit}</button>
             </div>
-            {value === null ? <p role="alert" className="mt-2 text-sm text-[var(--terracotta)]">Введите положительное число до {500000 * factor * 2} с точностью до трёх знаков после запятой.</p>
+            {value === null ? <p role="alert" className="mt-2 text-sm text-[var(--terracotta)]">Введите положительное число до {(1_000_000 * factor).toLocaleString('ru-RU')} с точностью до трёх знаков после запятой.</p>
               : <p className="mt-2 text-sm text-[var(--ink-soft)]">Остальные количества останутся прежними.{custom && recipe.type === 'main' && ' Время ориентировочное, проверьте готовность.'}</p>}
 
             {options.length > 0 && <fieldset className="mt-4 grid gap-2">
-              <legend className="mb-2 font-semibold">Продукт</legend>
+              <legend className="mb-2 font-semibold">Варианты для рецепта</legend>
               {[{ toId: ingredientId, amountRatio: 1, stepNote: 'Исходный продукт' }, ...options].map(option => {
                 const product = getIngredient(option.toId)
                 const active = selected === option.toId
@@ -97,10 +97,10 @@ export default function IngredientSheet({ recipe, ingredientId, selection, onClo
                   className={`rounded-2xl border px-3 py-2 text-left ${active ? 'border-[var(--green)] bg-[var(--green-soft)]' : 'border-[var(--line)]'}`}>
                   <span className="flex items-center justify-between gap-2">
                     <span className="font-semibold">{product.name}</span>
-                    <span className="flex shrink-0 items-center gap-1 text-sm">{amountText(line.amount * option.amountRatio * factor)} {product.unit}
+                    <span className="flex shrink-0 items-center gap-1 text-sm">{active && value !== null ? amountText(value * factor) : amountText(line.amount * option.amountRatio * factor)} {product.unit}
                       {active && <Check size={16} aria-hidden />}</span>
                   </span>
-                  <span className="mt-0.5 block text-sm text-[var(--ink-soft)]">{option.stepNote}</span>
+                  <span className="mt-0.5 block text-sm text-[var(--ink-soft)]">{option.toId === ingredientId && current?.toId ? 'Вернуть исходный продукт' : option.stepNote}</span>
                 </button>
               })}
             </fieldset>}

@@ -61,6 +61,7 @@ import {
   groupShopping,
   isShoppingItemChecked,
   remainingShoppingLines,
+  purchasesToReview,
   shoppingItemKey,
   shoppingPlainText,
   shoppingTotal,
@@ -159,11 +160,36 @@ function Menu({ account }: { account: Account }) {
     activeDay?.lunchRecipeId === activeRecipe?.id,
   ])
 
+  function pickDaySalad(dayId: string, saladId: string) {
+    if (!week) return
+    const day = week.days.find((item) => item.id === dayId)
+    if (!day || day.saladId === saladId) return
+    const leftovers = day.saladCooked ? restoreDeduction(state.leftovers, day.saladDeduction) : state.leftovers
+    const baseWeek = day.saladCooked
+      ? { ...week, days: week.days.map((item) => (item.id === dayId ? { ...item, saladCooked: false, saladDeduction: {} } : item)) }
+      : week
+    return patch({ week: assignDaySalad(baseWeek, dayId, saladId), leftovers })
+  }
+
   function saveSwaps(field: SwapField, swaps: Record<string, Swap>) {
     if (!week || !activeDay) return
-    return patch({ week: { ...week, days: week.days.map((day) =>
-      day.id === activeDay.id ? { ...day, [field]: swaps } : day,
-    ) } })
+    const next = { ...week, days: week.days.map(day => {
+      if (day.id !== activeDay.id) return day
+      if (field === 'lunchSwaps' && !Object.keys(swaps).length) {
+        const copy = { ...day }
+        delete copy.lunchSwaps
+        return copy
+      }
+      return { ...day, [field]: swaps }
+    }) }
+    const changes = purchasesToReview(shopping, buildShoppingList(next, state.leftovers), state.checkedShopping, state.buyOverrides)
+    if (!changes.length) return patch({ week: next })
+    const list = changes.map(line => line.name + ' · нужно купить ' + formatAmount(line.ingredientId, line.toBuy)).join('\n')
+    if (!window.confirm(list + '\n\nКоличество выросло. Снять отметки и сбросить фасовку только у этих продуктов? Отмена оставит рецепт без изменений.')) return false
+    const ids = new Set(changes.map(line => line.ingredientId))
+    const buyOverrides = { ...state.buyOverrides }
+    for (const id of ids) delete buyOverrides[id]
+    return patch({ week: next, buyOverrides, checkedShopping: state.checkedShopping.filter(id => !ids.has(id)) })
   }
 
   if (!queue.hasSnapshot()) return (
@@ -258,16 +284,7 @@ function Menu({ account }: { account: Account }) {
               })
             }}
             onSwapDay={(dayId) => setDishSwap({ dayId, offset: 0 })}
-            onPickSalad={(dayId, saladId) => {
-              if (!week) return
-              const day = week.days.find((item) => item.id === dayId)
-              if (!day || day.saladId === saladId) return
-              const leftovers = day.saladCooked ? restoreDeduction(state.leftovers, day.saladDeduction) : state.leftovers
-              const baseWeek = day.saladCooked
-                ? { ...week, days: week.days.map((item) => (item.id === dayId ? { ...item, saladCooked: false, saladDeduction: {} } : item)) }
-                : week
-              patch({ week: assignDaySalad(baseWeek, dayId, saladId), leftovers })
-            }}
+            onPickSalad={pickDaySalad}
             onToggleCooked={(dayId, kind) => {
               if (!week) return
               const next = toggleDayCooked(week, state.leftovers, dayId, kind)
@@ -396,7 +413,7 @@ function Menu({ account }: { account: Account }) {
           onOpenSalad={(recipeId) => setOpen({ recipeId, dayId: open.dayId, kind: 'salad' })}
           onPickSalad={(saladId) => {
             if (!week || !open.dayId) return
-            if (!patch({ week: assignDaySalad(week, open.dayId, saladId) })) return
+            if (!pickDaySalad(open.dayId, saladId)) return
             setToast('Салат поставлен в меню')
           }}
           onView={changeView}

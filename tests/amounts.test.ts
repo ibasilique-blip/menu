@@ -5,7 +5,7 @@ import { getRecipe } from '../src/data/salads'
 import { recipeSelection } from '../src/data/substitutions'
 import { recipeDeduction, toggleDayCooked } from '../src/lib/cooked'
 import { ironForAmount, macrosForAmount, priceForAmount, recipeCost, recipeIron, recipeMacros, resolveLines } from '../src/lib/nutrition'
-import { buildShoppingList } from '../src/lib/shopping'
+import { buildShoppingList, purchasesToReview } from '../src/lib/shopping'
 import { defaultState, exportState, importState, parsePersistedState } from '../src/lib/storage'
 
 const dinner = getRecipe('turkey-mushrooms-mc')
@@ -115,4 +115,36 @@ test('split meals halve each main once, keep the whole salad and undo only actua
   assert.equal(undo.leftovers.length, stock.length)
   for (const item of stock) assert.deepEqual(undo.leftovers.find(row => row.ingredientId === item.ingredientId), item)
   assert.deepEqual(buildShoppingList(undo.week, undo.leftovers), cart)
+})
+
+test('only increased shopping demand not covered by an existing purchase needs review', () => {
+  const week = editedWeek()
+  week.days = week.days.slice(0, 1)
+  const before = buildShoppingList(week, [])
+  week.days[0].mainSwaps.potato.amount = 360
+  const after = buildShoppingList(week, [])
+  const checked = ['buckwheat', 'potato', 'tomato']
+  assert.deepEqual(purchasesToReview(before, after, checked, {}).map(l => l.ingredientId), ['buckwheat'])
+  assert.deepEqual(purchasesToReview(after, before, checked, {}), [])
+  assert.deepEqual(purchasesToReview(before, after, checked, { buckwheat: { amount: 200, unit: 'г' } }), [])
+  assert.equal(purchasesToReview(before, after, [], { buckwheat: { amount: 120, unit: 'г' } })[0].toBuy, 180)
+})
+
+test('each supported meat, vegetable and side combination has a coherent cooking guide', () => {
+  for (const meat of ['chicken-thigh', 'turkey-fillet', 'chicken-breast']) {
+    for (const veg of ['zucchini', 'bell-pepper']) {
+      for (const grain of ['buckwheat', 'rice-basmati']) {
+        const day = buildLeftoverWeek().days[0]
+        day.recipeId = dinner.id
+        day.mainSwaps = { 'turkey-thigh': { toId: meat }, mushrooms: { toId: veg }, potato: { toId: grain } }
+        const guide = recipeSelection(dinner, day).preparation!
+        const text = guide.title + ' ' + guide.steps.map(s => s.text).join(' ')
+        assert.doesNotMatch(text, /шампиньон|картофел/i)
+        assert.match(text, grain === 'buckwheat' ? /греч/ : /рис/)
+        assert.match(text, veg === 'zucchini' ? /кабач/ : /перец/)
+        assert.match(text, /74 °C/)
+        assert.equal(guide.steps.reduce((n, s) => n + (s.timerMin ?? 0), 0), guide.cookTimeMin)
+      }
+    }
+  }
 })
