@@ -55,6 +55,53 @@ async function exercise(key, state) {
   await click('Открыть копию до замены')
   await click(apply)
   await wait('restored', () => revision === 2 && state.checkedShopping.includes('tomato') && !state.leftovers.length)
+  const meal = 'Тушёное бедро индейки с шампиньонами, тимьяном и картофелем'
+  await wait('recipe visible', () => button(meal))
+  await click(meal)
+  await click('Изменить · Бедро индейки')
+  const field = () => document.querySelector('#ingredient-quantity')
+  await wait('half batch', () => field()?.value === '410')
+  function typeQuantity(value) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field(), value)
+    field().dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  typeQuantity('300')
+  await click('Сохранить')
+  const meat = () => state.week.days[0].mainSwaps['turkey-thigh']
+  await wait('amount saved', () => meat()?.amount === 600 && !meat().toId)
+  await click('Изменить · Бедро индейки')
+  const chicken = () => [...document.querySelectorAll('dialog[open] button')].find(el => el.textContent.includes('Филе куриного бедра'))
+  await wait('chicken choice', chicken)
+  chicken().click()
+  await wait('replacement default', () => field()?.value === '410')
+  typeQuantity('320,5')
+  await click('Сохранить')
+  await wait('swap saved', () => meat()?.toId === 'chicken-thigh' && meat().amount === 641)
+  await click('Режим готовки')
+  await wait('cooking amount and instructions', () => button('Выйти из готовки') &&
+    document.body.textContent.includes('Филе куриного бедра — 320,5 г') && document.body.textContent.includes('74 °C'))
+  await click('Выйти из готовки')
+  await click('Изменить · Филе куриного бедра')
+  await wait('saved choice and quantity', () => field()?.value === '320,5')
+  await click('Закрыть без сохранения')
+  await wait('cancel unchanged', () => !field() && meat()?.amount === 641)
+  await click('Изменить · Филе куриного бедра')
+  await click('По рецепту · 410 г')
+  await click('Сохранить')
+  await wait('default amount without losing choice', () => meat()?.toId === 'chicken-thigh' && meat().amount === undefined)
+  await click('Изменить · Филе куриного бедра')
+  const revert = () => [...document.querySelectorAll('dialog[open] button')].find(el => el.textContent.includes('Вернуть исходный продукт'))
+  await wait('original product button', revert)
+  revert().click()
+  await click('Сохранить')
+  await wait('reverted', () => !meat() && state.checkedShopping.includes('tomato'))
+  await click('Изменить · Соль')
+  await wait('quantity on note-only line', field)
+  typeQuantity('0')
+  await wait('invalid zero cannot save', () => button('Сохранить')?.disabled && field()?.getAttribute('aria-invalid') === 'true')
+  typeQuantity('0,4')
+  await click('Сохранить')
+  await wait('seasoning saved', () => state.week.days[0].mainSwaps.salt?.amount === 0.8 && !meat())
   doc.dataset.check = 'passed'
 }
 
@@ -66,6 +113,8 @@ try {
   process.env.VITE_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_test-only'
   await build({ build: { outDir }, logLevel: 'error' })
   const state = structuredClone(defaultState)
+  state.week.days[0].recipeId = 'turkey-mushrooms-mc'
+  state.week.days[0].lunchRecipeId = 'ukha-pollock'
   state.checkedShopping = ['tomato']
   state.leftovers = []
   state.week.days[2].lunchRecipeId = 'turkey-ptitim-soup'
@@ -85,7 +134,7 @@ try {
   ], { timeout: 30000 })
   const result = stdout.match(/<html[^>]*data-check="([^"]+)"/)?.[1]
   if (result !== 'passed') throw new Error('Preview check stopped at ' + (result ?? 'startup'))
-  console.log('Browser passed: legacy notice, shared preview, cancel, confirm and restore.')
+  console.log('Browser passed: legacy notice, shared preview, cancel, restore, quantities, substitutions and cook mode.')
 } finally {
   await server?.close()
   await rm(dir, { recursive: true, force: true, maxRetries: 3 })

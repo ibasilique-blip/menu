@@ -73,7 +73,7 @@ export function buildShoppingList(week: WeekPlan, leftovers: Leftover[]): Shoppi
         needed.set(line.ingredientId, (needed.get(line.ingredientId) ?? 0) + line.amount * dinnerFactor)
       }
       if (lunchFactor > 0) {
-        for (const line of resolveLines(lunch, {})) {
+        for (const line of resolveLines(lunch, day.lunchSwaps)) {
           needed.set(line.ingredientId, (needed.get(line.ingredientId) ?? 0) + line.amount * lunchFactor)
         }
       }
@@ -123,6 +123,17 @@ export function groupShopping(lines: ShoppingLine[]): { category: IngredientCate
     category,
     lines: lines.filter((line) => line.category === category),
   })).filter((group) => group.lines.length > 0)
+}
+
+/** A larger requirement can invalidate a checkmark or a chosen package.
+ * Keep all unaffected purchases, including packs that still cover the need. */
+export function purchasesToReview(before: ShoppingLine[], after: ShoppingLine[], checked: string[], overrides: Record<string, BuyOverride>) {
+  const previous = new Map(before.map(line => [line.ingredientId, line.toBuy]))
+  return after.filter(({ ingredientId: id, toBuy }) => {
+    if (toBuy <= (previous.get(id) ?? 0)) return false
+    const pack = overrides[id]
+    return pack ? buyAmountInIngredientUnit(id, pack) < toBuy : checked.includes(id)
+  })
 }
 
 export function shoppingTotal(lines: ShoppingLine[]): number {

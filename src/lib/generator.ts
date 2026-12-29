@@ -1,7 +1,7 @@
 import { dinnerRecipes, getRecipe, isSoupRecipe, saladRecipes, soupRecipes } from '../data/salads'
 import type { DaySlot, Leftover, Ratings, Recipe, WeekPlan } from '../data/types'
 import { DAY_META } from '../data/types'
-import { isHighIronMain, isIronFriendlySalad, isLowerIronMain, linesHaveCalcium, recipeCost, recipeIron, recipeMacros } from './nutrition'
+import { isHighIronMain, isIronFriendlySalad, isLowerIronMain, linesHaveCalcium, plannedRecipe, recipeCost, recipeIron, recipeMacros } from './nutrition'
 import { bestSaladForMain, rankSalads, saladClashesWithMain, type SaladPairingContext } from './saladPairing'
 import { buildShoppingList, shoppingTotal } from './shopping'
 
@@ -446,16 +446,17 @@ export function assignRecipe(plan: WeekPlan, dayId: string, recipeId: string, ra
     ...plan,
     days: plan.days.map((day, dayIndex) => {
       if (day.id !== dayId) return day
-      if (recipe.type === 'salad') return { ...day, saladId: recipe.id, saladSwaps: {} }
+      if (recipe.type === 'salad') return recipe.id === day.saladId ? day : { ...day, saladId: recipe.id, saladSwaps: {} }
       if (isSoupRecipe(recipe)) {
         if (day.lunchRecipeId === recipe.id) return day
         // Earlier versions also stored soup edits in the dinner map.
         const dinner = getRecipe(day.recipeId)
         const mainSwaps = Object.fromEntries(Object.entries(day.mainSwaps)
           .filter(([id]) => dinner.ingredients.some(line => line.ingredientId === id)))
-        return { ...day, lunchRecipeId: recipe.id, mainSwaps }
+        return { ...day, lunchRecipeId: recipe.id, mainSwaps, lunchSwaps: undefined }
       }
-      const currentSalad = getRecipe(day.saladId)
+      if (day.recipeId === recipe.id) return day
+      const currentSalad = plannedRecipe(getRecipe(day.saladId), day.saladSwaps)
       const context = pairingContext(ratings, ironFocus, neighborSalads(plan.days, index < 0 ? dayIndex : index))
       const keepSalad = Boolean(day.saladId && !saladClashesWithMain(recipe, currentSalad, context))
       const salad = pickSalad(recipe, ratings, leftovers, dayIndex, new Set(plan.days.map((item) => item.saladId)), () => 0, false, ironFocus, neighborSalads(plan.days, dayIndex))
@@ -477,7 +478,8 @@ export function repairIronPairing(plan: WeekPlan, options: Pick<GenerateOptions,
   return {
     ...plan,
     days: plan.days.map((day, index) => {
-      const main = getRecipe(day.recipeId)
+      if (day.saladCooked || Object.keys(day.saladSwaps).length) return day
+      const main = plannedRecipe(getRecipe(day.recipeId), day.mainSwaps)
       const salad = getRecipe(day.saladId)
       const needsFriendly = isHighIronMain(main) && !isIronFriendlySalad(salad)
       const wantsBryndza = isLowerIronMain(main) && !linesHaveCalcium(salad)

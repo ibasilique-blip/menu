@@ -1,7 +1,9 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
+import { parseQuantity } from '../src/lib/quantity'
+import { parsePersistedState, defaultState } from '../src/lib/storage'
 import { buildLeftoverWeek } from '../src/data/leftoverWeek'
-import { getRecipe, recipes } from '../src/data/salads'
+import { getRecipe, recipes, isSoupRecipe } from '../src/data/salads'
 import { preparationFor, recipeSelection, substitutions, substitutionsFor } from '../src/data/substitutions'
 import { resolveLines } from '../src/lib/nutrition'
 import { assignDaySalad, assignRecipe } from '../src/lib/generator'
@@ -11,7 +13,7 @@ import { recipeDeduction, toggleDayCooked } from '../src/lib/cooked'
 test('a historical squid-to-turkey swap cannot expose squid steps or its timer', () => {
   const dish = getRecipe('squid-wok')
   const swaps = { squid: { toId: 'turkey-fillet', amountRatio: 0.75 } }
-  assert.deepEqual(substitutionsFor('squid', dish.id), [])
+  assert.ok(!substitutionsFor('squid', dish.id).some(option => option.toId === 'turkey-fillet'))
   assert.equal(preparationFor(dish, swaps), null)
   assert.deepEqual(resolveLines(dish, swaps), resolveLines(dish))
   const original = preparationFor(dish, {})
@@ -21,29 +23,81 @@ test('a historical squid-to-turkey swap cannot expose squid steps or its timer',
 
 test('every selectable replacement has matching instructions and amounts, including timers', () => {
   let variants = 0
+  let feta = 0
   for (const recipe of recipes) {
+    let available = 0
     for (const line of recipe.ingredients) {
       const from = line.ingredientId
       const choices = substitutionsFor(from, recipe.id)
-      for (const rule of substitutions.filter(rule => rule.fromId === from)) {
-        const swaps = { [from]: { toId: rule.toId, amountRatio: rule.amountRatio } }
+      assert.equal(new Set(choices.map(c => c.toId)).size, choices.length)
+      for (const option of choices) {
+        const { toId, amountRatio } = option
+        const swaps = { [from]: { toId, amountRatio } }
         const guide = preparationFor(recipe, swaps)
-        if (!choices.some(choice => choice.toId === rule.toId)) {
-          assert.equal(guide, null)
-          assert.deepEqual(resolveLines(recipe, swaps), resolveLines(recipe))
-          continue
+        assert.ok(guide?.steps.length && guide.cookTimeMin > 0, recipe.id)
+        assert.ok(guide.steps.every(s => s.text && (s.timerMin === undefined || s.timerMin > 0)))
+        assert.ok(!recipe.ingredients.some(l => l.ingredientId === toId))
+        assert.notDeepEqual(guide.steps, recipe.steps, recipe.id)
+        const deduction = recipeDeduction(recipe, swaps)
+        assert.ok(Math.abs(deduction[toId] - line.amount * amountRatio) < 1e-6)
+        assert.ok(!(from in deduction))
+        const week = buildLeftoverWeek()
+        const day = week.days[0]
+        if (recipe.type === 'salad') {
+          day.saladId = recipe.id
+          day.saladSwaps = swaps
+        } else if (isSoupRecipe(recipe)) {
+          day.lunchRecipeId = recipe.id
+          day.lunchSwaps = swaps
+        } else {
+          day.recipeId = recipe.id
+          day.mainSwaps = swaps
+        }
+        const saved = parsePersistedState({ ...defaultState, week }).week!.days[0]
+        assert.deepEqual(recipeSelection(recipe, saved).swaps, swaps)
+        assert.ok(buildShoppingList(week, []).some(l => l.ingredientId === toId))
+        if (from === 'bryndza' && toId === 'feta') {
+          feta++
+          assert.doesNotMatch(JSON.stringify(guide), /брынз/i)
+          assert.match(guide.steps.map(s => s.text).join(' '), /фет/i)
+          assert.equal(guide.cookTimeMin, recipe.cookTimeMin)
+          assert.deepEqual(guide.steps.map(s => s.timerMin), recipe.steps.map(s => s.timerMin))
         }
         variants++
-        assert.ok(guide?.steps.length)
-        assert.doesNotMatch(JSON.stringify(guide), /брынз/i)
-        assert.match(guide.steps.map(step => step.text).join(' '), /фет/i)
-        assert.equal(guide.cookTimeMin, recipe.cookTimeMin)
-        assert.deepEqual(guide.steps.map(step => step.timerMin), recipe.steps.map(step => step.timerMin))
-        assert.equal(recipeDeduction(recipe, swaps).feta, line.amount)
+        available++
+      }
+      for (const rule of substitutions.filter(rule => rule.fromId === from)) {
+        if (choices.some(c => c.toId === rule.toId)) continue
+        const swaps = { [from]: { toId: rule.toId, amountRatio: rule.amountRatio } }
+        assert.equal(preparationFor(recipe, swaps), null)
+        assert.deepEqual(resolveLines(recipe, swaps), resolveLines(recipe))
       }
     }
+    assert.ok(available, recipe.id)
   }
-  assert.equal(variants, 5)
+  assert.equal(feta, 5)
+  assert.ok(variants >= 180)
+})
+
+test('input is for this cooking session, supports a decimal comma, and never infers zero', () => {
+  assert.equal(parseQuantity(' 600 ', 1), 600)
+  assert.equal(parseQuantity('300', 0.5), 600)
+  assert.equal(parseQuantity('0,25', 0.5), 0.5)
+  assert.equal(parseQuantity('.5', 1), 0.5)
+  for (const raw of ['', '0', '1e3', '-1', '3,4,5', '1.0234', '500001', 'Infinity']) {
+    assert.equal(parseQuantity(raw, 0.5), null)
+  }
+  assert.equal(recipeDeduction(getRecipe('turkey-mushrooms-mc'), { salt: { amount: 0.1 } }).salt, 0.1)
+})
+
+test('a separate lunch remains available after a valid dinner edit and changes independently', () => {
+  const day = buildLeftoverWeek().days[2]
+  day.mainSwaps = { hake: { toId: 'cod' } }
+  day.lunchSwaps = { pollock: { toId: 'pike-perch' } }
+  const lunch = recipeSelection(getRecipe(day.lunchRecipeId!), day)
+  assert.match(lunch.preparation!.title, /судак/i)
+  assert.equal(lunch.factor, 0.5)
+  assert.match(recipeSelection(getRecipe(day.recipeId), day).preparation!.title, /треск/i)
 })
 
 test('an unreviewed combination or ratio is never partially applied', () => {
@@ -76,7 +130,8 @@ test('preview, separate lunch and custom notes cannot silently replace ingredien
   assert.equal(candidate.field, undefined)
   assert.deepEqual(candidate.swaps, {})
   const soup = getRecipe(day.lunchRecipeId!)
-  assert.equal(recipeSelection(soup, day).field, undefined)
+  assert.equal(recipeSelection(soup, day).field, 'lunchSwaps')
+  assert.deepEqual(recipeSelection(soup, day).swaps, {})
   day.mainSwaps = { pollock: { toId: 'cod' } }
   assert.equal(recipeSelection(soup, day).preparation, null)
   assert.equal(recipeSelection(getRecipe(day.recipeId), day).preparation, null)

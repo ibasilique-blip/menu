@@ -9,12 +9,18 @@ export type Difference = { label: string; local: string; remote: string }
 const product = (id: string) => findIngredient(id)?.name ?? id
 const yes = (value?: boolean) => value ? 'Да' : 'Нет'
 
+function edits(swaps: Record<string, Swap>) {
+  return Object.entries(swaps).map(([key, swap]) =>
+    [product(key), swap.toId && '→ ' + product(swap.toId),
+      swap.amount !== undefined && `${swap.amount} ${findIngredient(swap.toId ?? key)?.unit ?? ''} на полную партию`,
+      swap.customNote].filter(Boolean).join(' '))
+}
+
 function meal(day: DaySlot, salad: boolean) {
   const id = salad ? day.saladId : day.recipeId
   const swaps = salad ? day.saladSwaps : day.mainSwaps
   const cooked = salad ? day.saladCooked : day.mainCooked
-  const notes = Object.entries<Swap>(swaps).map(([key, swap]) =>
-    [product(key), swap.toId && '→ ' + product(swap.toId), swap.customNote].filter(Boolean).join(' '))
+  const notes = edits(swaps)
   const deduction = salad ? day.saladDeduction : day.mainDeduction
   const used = Object.entries(deduction ?? {}).map(([key, amount]) => `${product(key)} ${amount} ${findIngredient(key)?.unit ?? ''}`)
   return [getRecipe(id).title, ...notes, cooked && 'Готово', ...used].filter(Boolean).join(' · ')
@@ -25,7 +31,7 @@ function planRows({ week, leftovers, assembleCount }: Pick<Menu, 'week' | 'lefto
   week?.days.forEach((day, index) => {
     const n = index + 1
     result.set(`День ${n} · Ужин`, `${day.cookLabel} · ${meal(day, false)}${day.busy ? ' · Мало времени' : ''}`)
-    result.set(`День ${n} · Обед`, `${day.lunchLabel} · ${getRecipe(day.lunchRecipeId ?? day.recipeId).title}`)
+    result.set(`День ${n} · Обед`, [day.lunchLabel, getRecipe(day.lunchRecipeId ?? day.recipeId).title, ...edits(day.lunchSwaps ?? {})].join(' · '))
     result.set(`День ${n} · Салат`, meal(day, true))
   })
   for (const item of leftovers) {

@@ -84,8 +84,12 @@ function swaps(value: unknown, path: string, dishes: Recipe[], legacyWarnings?: 
   const output: Record<string, Swap> = {}
   for (const [fromId, raw] of Object.entries(object(value, path))) {
     ingredient(fromId, path)
-    const row = object(raw, path, ['toId', 'customNote', 'amountRatio'])
+    const row = object(raw, path, ['toId', 'customNote', 'amountRatio', 'amount'])
     const swap: Swap = {}
+    if (row.amount !== undefined) {
+      swap.amount = amount(row.amount, path)
+      if (swap.amount <= 0) fail(path, 'количество должно быть положительным')
+    }
     if (row.customNote !== undefined) swap.customNote = text(row.customNote, path, 1000)
     if (row.toId !== undefined) {
       swap.toId = ingredient(row.toId, path)
@@ -95,13 +99,13 @@ function swaps(value: unknown, path: string, dishes: Recipe[], legacyWarnings?: 
       if (!pair) fail(path, `неизвестная замена «${fromId}» на «${swap.toId}»`)
       if (row.amountRatio !== undefined && row.amountRatio !== pair.amountRatio) fail(path, 'неверный коэффициент замены')
       swap.amountRatio = pair.amountRatio
-    } else if (!swap.customNote || row.amountRatio !== undefined) {
-      fail(path, 'выберите продукт для замены или оставьте только заметку')
+    } else if ((!swap.customNote && swap.amount === undefined) || row.amountRatio !== undefined) {
+      fail(path, 'укажите количество, замену или заметку')
     }
     // Older clients could keep a previous soup's or salad's swap after
     // changing the dish. Only quarantine a fully validated entry.
     const contains = (dish: Recipe) => dish.ingredients.some(line => line.ingredientId === fromId)
-    if (!dishes.some(contains)) {
+    if (!dishes.some(contains) || (swap.amount !== undefined && !contains(dishes[0]))) {
       if (!legacyWarnings || !recipes.some(dish => dish.type === dishes[0].type && contains(dish))) {
         fail(path, `продукт «${fromId}» не входит в блюдо`)
       }
@@ -128,7 +132,7 @@ function daySlot(value: unknown, index: number, legacyWarnings?: string[]): DayS
   const path = `День ${index + 1}`
   const d = object(value, path, [
     'id', 'cookLabel', 'lunchLabel', 'recipeId', 'lunchRecipeId', 'saladId', 'busy',
-    'mainSwaps', 'saladSwaps', 'mainCooked', 'saladCooked', 'mainDeduction', 'saladDeduction',
+    'mainSwaps', 'saladSwaps', 'lunchSwaps', 'mainCooked', 'saladCooked', 'mainDeduction', 'saladDeduction',
   ])
   const dinner = recipe(d.recipeId, path)
   const lunch = d.lunchRecipeId === undefined ? dinner : recipe(d.lunchRecipeId, path)
@@ -147,6 +151,10 @@ function daySlot(value: unknown, index: number, legacyWarnings?: string[]): DayS
     saladSwaps: swaps(d.saladSwaps === undefined ? {} : d.saladSwaps, `${path}, замены в салате`, [salad], legacyWarnings),
   }
   if (d.lunchRecipeId !== undefined) day.lunchRecipeId = lunch.id
+  if (d.lunchSwaps !== undefined) {
+    if (lunch.id === dinner.id) fail(path, 'отдельные замены обеда требуют отдельного блюда')
+    day.lunchSwaps = swaps(d.lunchSwaps, `${path}, замены в обеде`, [lunch], legacyWarnings)
+  }
   if (d.mainCooked !== undefined) day.mainCooked = flag(d.mainCooked, path)
   if (d.saladCooked !== undefined) day.saladCooked = flag(d.saladCooked, path)
   if (d.mainDeduction !== undefined) day.mainDeduction = deduction(d.mainDeduction, path, day.mainCooked)
