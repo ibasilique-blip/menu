@@ -447,12 +447,20 @@ export function assignRecipe(plan: WeekPlan, dayId: string, recipeId: string, ra
     days: plan.days.map((day, dayIndex) => {
       if (day.id !== dayId) return day
       if (recipe.type === 'salad') return { ...day, saladId: recipe.id, saladSwaps: {} }
-      if (isSoupRecipe(recipe)) return { ...day, lunchRecipeId: recipe.id }
+      if (isSoupRecipe(recipe)) {
+        if (day.lunchRecipeId === recipe.id) return day
+        // Earlier versions also stored soup edits in the dinner map.
+        const dinner = getRecipe(day.recipeId)
+        const mainSwaps = Object.fromEntries(Object.entries(day.mainSwaps)
+          .filter(([id]) => dinner.ingredients.some(line => line.ingredientId === id)))
+        return { ...day, lunchRecipeId: recipe.id, mainSwaps }
+      }
       const currentSalad = getRecipe(day.saladId)
       const context = pairingContext(ratings, ironFocus, neighborSalads(plan.days, index < 0 ? dayIndex : index))
       const keepSalad = Boolean(day.saladId && !saladClashesWithMain(recipe, currentSalad, context))
       const salad = pickSalad(recipe, ratings, leftovers, dayIndex, new Set(plan.days.map((item) => item.saladId)), () => 0, false, ironFocus, neighborSalads(plan.days, dayIndex))
-      return { ...day, recipeId: recipe.id, saladId: keepSalad ? day.saladId : salad.id, mainSwaps: {} }
+      const saladId = keepSalad ? day.saladId : salad.id
+      return { ...day, recipeId: recipe.id, saladId, mainSwaps: {}, saladSwaps: saladId === day.saladId ? day.saladSwaps : {} }
     }),
   }
 }
@@ -460,7 +468,7 @@ export function assignRecipe(plan: WeekPlan, dayId: string, recipeId: string, ra
 export function assignDaySalad(plan: WeekPlan, dayId: string, saladId: string): WeekPlan {
   return {
     ...plan,
-    days: plan.days.map((day) => (day.id === dayId ? { ...day, saladId, saladSwaps: {} } : day)),
+    days: plan.days.map((day) => (day.id === dayId && day.saladId !== saladId ? { ...day, saladId, saladSwaps: {} } : day)),
   }
 }
 
