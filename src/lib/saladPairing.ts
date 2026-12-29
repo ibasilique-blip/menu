@@ -320,7 +320,7 @@ function evaluateSalad(main: Recipe, salad: Recipe, context: SaladPairingContext
     salad,
     raw,
     score: displayScore(raw),
-    reasons: pickReasons(hits, salad.id),
+    reasons: pickReasons(hits, saladRecipes.find(item => item.id === salad.id)?.title === salad.title ? salad.id : ''),
     hasVitaminC: saladProfile.vitaminC,
     hasCalcium: saladProfile.calcium,
     ironFriendly: isIronFriendlySalad(salad),

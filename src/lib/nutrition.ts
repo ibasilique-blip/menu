@@ -1,6 +1,6 @@
 import { getIngredient } from '../data/ingredients'
 import { getRecipe } from '../data/salads'
-import { reviewedVariant } from '../data/substitutions'
+import { preparationFor, reviewedVariant } from '../data/substitutions'
 import type { Macros, PersonView, Recipe, RecipeIngredient, Swap } from '../data/types'
 
 export const EMPTY_MACROS: Macros = { kcal: 0, p: 0, f: 0, c: 0 }
@@ -61,12 +61,13 @@ export function dayIron(
   mainSwaps: Record<string, Swap>,
   saladSwaps: Record<string, Swap>,
   view: PersonView,
+  lunchSwaps: Record<string, Swap> = {},
 ): number {
   if (!lunchRecipeId || lunchRecipeId === recipeId) {
     return slotIron(recipeId, saladId, mainSwaps, saladSwaps, view)
   }
   const dinner = recipeIron(getRecipe(recipeId), mainSwaps) * mealFactor(view)
-  const lunch = recipeIron(getRecipe(lunchRecipeId)) * mealFactor(view)
+  const lunch = recipeIron(getRecipe(lunchRecipeId), lunchSwaps) * mealFactor(view)
   const salad = recipeIron(getRecipe(saladId), saladSwaps) * portionFactor(view)
   return dinner + lunch + salad
 }
@@ -160,37 +161,42 @@ export type ResolvedLine = RecipeIngredient & {
 }
 
 export function resolveLines(recipe: Recipe, swaps: Record<string, Swap> = {}): ResolvedLine[] {
-  const variant = reviewedVariant(recipe, swaps)
-  return recipe.ingredients.map((line) => {
-    const customNote = swaps[line.ingredientId]?.customNote
+  const choices = reviewedVariant(recipe, swaps)
+  return recipe.ingredients.map(line => {
     const originalId = line.ingredientId
-    if (!variant || variant.fromId !== originalId) {
-      return { ...line, originalId, swapped: false, customNote }
-    }
+    const edit = swaps[originalId]
+    const selected = choices?.get(originalId)
+    const amount = choices && edit?.amount !== undefined ? edit.amount : line.amount * (selected?.amountRatio ?? 1)
     return {
-      ...line,
-      ingredientId: variant.toId,
-      amount: line.amount * variant.amountRatio,
-      originalId,
-      swapped: true,
-      customNote,
-      note: variant.note,
+      ...line, originalId, amount,
+      ingredientId: selected?.toId ?? originalId,
+      swapped: !!selected,
+      customNote: edit?.customNote,
+      note: selected ? selected.note : line.note,
     }
   })
 }
 
-export function roundAmount(amount: number, ingredientId: string): number {
-  if (!Number.isFinite(amount)) return 0
-  const unit = getIngredient(ingredientId).unit
-  if (unit === 'зубч.') {
-    if (amount > 0 && amount < 0.5) return 0.5
-    return Math.round(amount * 2) / 2
-  }
-  if (unit === 'шт' || unit === 'ч. л.' || unit === 'ст. л.' || unit === 'уп') {
-    return Math.round(amount * 4) / 4
-  }
-  if (amount < 20) return Math.round(amount * 10) / 10
-  return Math.round(amount)
+// Use this object only in consumers that expect an unmodified Recipe,
+// e.g. salad matching. Never apply its substitutions a second time.
+export function plannedRecipe(recipe: Recipe, swaps: Record<string, Swap> = {}): Recipe {
+  const guide = preparationFor(recipe, swaps)
+  if (!guide || !Object.values(swaps).some(s => s.toId || s.amount !== undefined)) return recipe
+  const ingredients = resolveLines(recipe, swaps)
+  const protein = ingredients.find(line => line.role === 'protein')?.ingredientId
+  const proteinCategory = protein?.startsWith('chicken-') || protein?.startsWith('turkey-') ? 'poultry'
+    : protein?.startsWith('beef-') ? 'beef'
+    : protein && ['shrimp', 'squid', 'mussels'].includes(protein) ? 'seafood'
+    : protein && ['tuna-can', 'tilapia', 'cod', 'hake', 'pollock', 'redfish', 'pike-perch', 'chum', 'pink-salmon'].includes(protein) ? 'fish'
+    : protein === 'chickpeas' && recipe.proteinCategory === 'fish' ? 'mixed'
+    : recipe.proteinCategory
+  return { ...recipe, ...guide, note: guide.note, ingredients, proteinCategory }
+}
+
+// Preserve entered fractions for shopping and stock. Round only binary noise,
+// never a user's 0.1 spoon to zero or a 0.25 clove up to half.
+export function roundAmount(amount: number, _ingredientId: string): number {
+  return Number.isFinite(amount) ? Number(amount.toFixed(4)) : 0
 }
 
 export function recipeMacros(recipe: Recipe, swaps: Record<string, Swap> = {}): Macros {
@@ -226,12 +232,13 @@ export function dayMacros(
   mainSwaps: Record<string, Swap>,
   saladSwaps: Record<string, Swap>,
   view: PersonView,
+  lunchSwaps: Record<string, Swap> = {},
 ): Macros {
   if (!lunchRecipeId || lunchRecipeId === recipeId) {
     return slotMacros(recipeId, saladId, mainSwaps, saladSwaps, view)
   }
   const dinner = scaleMacros(recipeMacros(getRecipe(recipeId), mainSwaps), mealFactor(view))
-  const lunch = scaleMacros(recipeMacros(getRecipe(lunchRecipeId)), mealFactor(view))
+  const lunch = scaleMacros(recipeMacros(getRecipe(lunchRecipeId), lunchSwaps), mealFactor(view))
   const salad = scaleMacros(recipeMacros(getRecipe(saladId), saladSwaps), portionFactor(view))
   return addMacros(addMacros(dinner, lunch), salad)
 }

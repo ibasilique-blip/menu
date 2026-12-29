@@ -1,3 +1,9 @@
+import { getRecipe } from './salads'
+import { fishVariants } from './fishVariants'
+import { meatVariants } from './meatVariants'
+import { saladVariants } from './saladVariants'
+import { stewFor, stewId, stewVariants } from './stew'
+import type { Preparation, Variant } from './recipeVariants'
 import type { DaySlot, Recipe, Substitution, Swap } from './types'
 
 const fishIds = ['hake', 'pollock', 'redfish', 'cod', 'tilapia', 'pink-salmon', 'chum', 'pike-perch']
@@ -27,7 +33,7 @@ function pair(fromId: string, toId: string, amountRatio: number, note?: string, 
 }
 
 // Legacy catalogue used to recognise saved swaps. A pair alone never enables cooking.
-export const substitutions: Substitution[] = [
+const historical: Substitution[] = [
   ...fishSwaps(),
   ...pair('chicken-breast', 'turkey-fillet', 1, 'Готовится так же: время и способ можно не менять.'),
   ...pair('turkey-fillet', 'turkey-thigh', 1.1, 'Бедро сочнее, время тушения можно оставить прежним.'),
@@ -78,16 +84,11 @@ export const substitutions: Substitution[] = [
   { fromId: 'hake', toId: 'pollock', amountRatio: 1, note: 'Минтай чуть суше хека, не передерживайте на огне.' },
 ]
 
-// Only exact, reviewed recipe variants are selectable. Keep the full preparation
-// here, including any timer, instead of adjusting a total or rewriting prose.
-type Preparation = Pick<Recipe, 'title' | 'steps' | 'cookTimeMin' | 'note'>
-type Variant = Substitution & { preparation: Preparation }
-
-const feta = (preparation: Preparation): Variant => ({
+const feta = (preparation: Preparation): Omit<Variant, 'recipeId'> => ({
   fromId: 'bryndza', toId: 'feta', amountRatio: 1, preparation,
 })
 
-const variants = new Map<string, Variant>([
+const cheese = new Map<string, ReturnType<typeof feta>>([
   ['salad-spinach-beet', feta({
     title: 'Шпинат со свёклой, сладким перцем и фетой',
     note: 'Нужна заранее отваренная свёкла.',
@@ -132,40 +133,68 @@ const variants = new Map<string, Variant>([
   })],
 ])
 
-export function substitutionsFor(ingredientId: string, recipeId: string): Substitution[] {
-  const variant = variants.get(recipeId)
-  return variant?.fromId === ingredientId ? [variant] : []
+const catalogue: Variant[] = [
+  ...Array.from(cheese, ([recipeId, variant]) => ({
+    ...variant, recipeId, stepNote: 'Раскрошите фету перед подачей. Попробуйте салат перед добавлением соли.',
+  })),
+  ...meatVariants, ...stewVariants, ...fishVariants, ...saladVariants,
+]
+
+// Keep historical pairs readable without enabling them in unrelated recipes.
+export const substitutions: Substitution[] = [...historical]
+const byRecipe = new Map<string, Variant[]>()
+for (const option of catalogue) {
+  const { recipeId, fromId, toId, amountRatio } = option
+  const rules = byRecipe.get(recipeId) ?? []
+  rules.push(option)
+  byRecipe.set(recipeId, rules)
+  if (!substitutions.some(rule => rule.fromId === fromId && rule.toId === toId && rule.amountRatio === amountRatio)) {
+    substitutions.push({ fromId, toId, amountRatio })
+  }
 }
 
-// No ingredient change: undefined. Unreviewed change or combination: null.
-// Never partially apply a set of swaps whose combined steps have not been reviewed.
-export function reviewedVariant(recipe: Recipe, swaps: Record<string, Swap>): Variant | null | undefined {
-  let selected: Variant | undefined
+export function substitutionsFor(ingredientId: string, recipeId: string, swaps: Record<string, Swap> = {}): Variant[] {
+  if (recipeId !== stewId && Object.entries(swaps).some(([id, s]) => id !== ingredientId && s.toId)) return []
+  return byRecipe.get(recipeId)?.filter(v => v.fromId === ingredientId) ?? []
+}
+
+// Unknown combinations fail as one unit. Quantities and notes don't select
+// a cooking method and can be edited independently on any number of lines.
+export function reviewedVariant(recipe: Recipe, swaps: Record<string, Swap>): Map<string, Variant> | null {
+  const selected = new Map<string, Variant>()
   for (const [fromId, swap] of Object.entries(swaps)) {
     if (!swap.toId) continue
-    const variant = variants.get(recipe.id)
-    if (selected || !variant || variant.fromId !== fromId || variant.toId !== swap.toId ||
-        (swap.amountRatio !== undefined && swap.amountRatio !== variant.amountRatio) ||
-        !recipe.ingredients.some((line) => line.ingredientId === fromId)) return null
-    selected = variant
+    const variant = substitutionsFor(fromId, recipe.id, swaps).find(v => v.toId === swap.toId)
+    if (!variant || (swap.amountRatio !== undefined && swap.amountRatio !== variant.amountRatio) ||
+        !recipe.ingredients.some(line => line.ingredientId === fromId)) return null
+    selected.set(fromId, variant)
   }
   return selected
 }
 
 export function preparationFor(recipe: Recipe, swaps: Record<string, Swap>): Preparation | null {
-  const variant = reviewedVariant(recipe, swaps)
-  return variant === null ? null : variant?.preparation ?? recipe
+  const selected = reviewedVariant(recipe, swaps)
+  if (!selected) return null
+  if (selected.size > 1) return stewFor(swaps)
+  return selected.values().next().value?.preparation ?? recipe
 }
 
-// A salad preview or a separate soup must never read/write another dish's swaps.
-// Older clients could save a soup swap under dinner. Lock both until reviewed.
+export type SwapField = 'mainSwaps' | 'saladSwaps' | 'lunchSwaps'
+
 export function recipeSelection(recipe: Recipe, day?: DaySlot) {
-  const field = day?.recipeId === recipe.id ? 'mainSwaps' : day?.saladId === recipe.id ? 'saladSwaps' : undefined
-  const swaps = field && day ? day[field] : {}
-  const ambiguousLunch = day?.lunchRecipeId === recipe.id && !field && Object.values(day.mainSwaps).some((s) => s.toId)
+  const field: SwapField | undefined = day?.recipeId === recipe.id ? 'mainSwaps'
+    : day?.saladId === recipe.id ? 'saladSwaps'
+    : day?.lunchRecipeId === recipe.id ? 'lunchSwaps' : undefined
+  const swaps = field && day ? day[field] ?? {} : {}
+  // Old clients put soup swaps in the dinner map. Don't guess which dish
+  // owns an unresolved entry, and never let a valid dinner edit lock lunch.
+  const ambiguous = field === 'lunchSwaps' && day && !preparationFor(getRecipe(day.recipeId), day.mainSwaps)
+  const half = !!(field && field !== 'saladSwaps' && day?.lunchRecipeId && day.lunchRecipeId !== day.recipeId)
   return {
-    field,
-    swaps,
-    preparation: ambiguousLunch ? null : preparationFor(recipe, swaps),
-  } as const
+    field, swaps,
+    restoreField: ambiguous ? 'mainSwaps' as const : field,
+    preparation: ambiguous ? null : preparationFor(recipe, swaps),
+    factor: half ? 0.5 : 1,
+    cooked: Boolean(field && (field === 'saladSwaps' ? day?.saladCooked : day?.mainCooked)),
+  }
 }

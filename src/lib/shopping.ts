@@ -73,7 +73,7 @@ export function buildShoppingList(week: WeekPlan, leftovers: Leftover[]): Shoppi
         needed.set(line.ingredientId, (needed.get(line.ingredientId) ?? 0) + line.amount * dinnerFactor)
       }
       if (lunchFactor > 0) {
-        for (const line of resolveLines(lunch, {})) {
+        for (const line of resolveLines(lunch, day.lunchSwaps)) {
           needed.set(line.ingredientId, (needed.get(line.ingredientId) ?? 0) + line.amount * lunchFactor)
         }
       }

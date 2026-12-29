@@ -71,7 +71,9 @@ export function toggleDayCooked(
   if (!preparationFor(recipe, swaps)) return { week, leftovers }
   const needed = recipeDeduction(recipe, swaps)
   if (kind === 'main' && day.lunchRecipeId && day.lunchRecipeId !== day.recipeId) {
-    const lunchNeed = recipeDeduction(getRecipe(day.lunchRecipeId))
+    const lunch = getRecipe(day.lunchRecipeId)
+    if (!preparationFor(lunch, day.lunchSwaps ?? {})) return { week, leftovers }
+    const lunchNeed = recipeDeduction(lunch, day.lunchSwaps)
     for (const [ingredientId, amount] of Object.entries(lunchNeed)) {
       needed[ingredientId] = roundAmount(((needed[ingredientId] ?? 0) * 0.5) + amount * 0.5, ingredientId)
     }

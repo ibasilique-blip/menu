@@ -85,6 +85,8 @@ export type RatingValue = 'love' | 'ok' | 'hide'
 export type RatingPerson = 'dmitriy' | 'girlfriend'
 
 export type Swap = {
+  /** Quantity for a full batch, in the selected ingredient's own unit. */
+  amount?: number
   toId?: string
   customNote?: string
   amountRatio?: number
@@ -103,6 +105,8 @@ export type DaySlot = {
   busy: boolean
   mainSwaps: Record<string, Swap>
   saladSwaps: Record<string, Swap>
+  /** Only for a separate lunch. Older plans omit it. */
+  lunchSwaps?: Record<string, Swap>
   mainCooked?: boolean
   saladCooked?: boolean
   mainDeduction?: DeductionSnapshot
